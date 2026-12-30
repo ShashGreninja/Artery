@@ -1,0 +1,102 @@
+# Artery
+
+A small, fast, keyboard-first web browser for Linux, written in [Blood](https://github.com/anomalyco/blood).
+
+Artery itself is the window, tabs, address bar, themes, blocking, history and
+downloads: one program of about 0.6 MB, with no C and no JavaScript of its own. Pages are
+drawn by WebKitGTK, the system's copy of the engine behind Safari. That is why YouTube and
+modern sites work, and also why a page's own scripts run at WebKit's speed, not Artery's.
+
+See [BENCHMARKS.md](BENCHMARKS.md) for how it compares with Chrome, Firefox and Servo,
+including where it loses.
+
+## Build and install
+
+On Fedora, install the libraries, then [Blood](https://github.com/anomalyco/blood) 0.0.28 and Clang 16 or later:
+
+```sh
+sudo dnf install webkitgtk6.0-devel gtk4-devel clang lld
+blood build artery.main -o build/artery
+./install.sh            # for your user only; "./install.sh remove" undoes it
+```
+
+Installing adds a launcher entry and the `artery` command. It does not change your default browser.
+
+```
+artery [--private] [--profile DIR] [ADDRESS...]
+```
+
+`--profile` keeps everything, downloads included, in one folder of your choice.
+
+## Using it
+
+Type in the address bar to search or go somewhere. **Ctrl+K** opens the palette, which lists
+every command, theme, open tab and bookmark.
+
+| Keys | |
+| --- | --- |
+| Ctrl+K | Command palette |
+| Ctrl+L | Search or enter address |
+| Ctrl+T, Ctrl+W, Ctrl+Shift+T | New, close, reopen tab |
+| Ctrl+Tab, Ctrl+1 to Ctrl+9 | Switch tabs |
+| Ctrl+Shift+PgUp, PgDn | Move tab |
+| Alt+Left, Alt+Right | Back, forward |
+| Ctrl+R, Ctrl+Shift+R | Reload, reload without cache |
+| Ctrl+F | Find in page |
+| Ctrl+D | Bookmark |
+| Ctrl+M | Mute tab |
+| Ctrl+Shift+B | Blocking on or off for this site |
+| Ctrl++, Ctrl+-, Ctrl+0 | Zoom |
+| F11 | Full screen |
+| Ctrl+Shift+N | Private window |
+| Ctrl+Q | Quit |
+
+**Themes:** Arterial (deep red), Venous (dark plum), Plasma (warm light) and Clot (near black).
+Sites that support dark mode follow the theme.
+
+**Blocking** covers about 120 common ad and tracking hosts when other sites load them. YouTube is left alone so
+that playback stays reliable, which means its ads stay too.
+
+**Tabs** restored from last time load when you first look at them. A tab unused for 20 minutes
+is put to sleep to free its memory, unless it is playing something; it reloads when you return.
+
+Settings live in `~/.local/share/artery/settings`, one per line, a tab between name and value:
+`theme`, `search` (Google or DuckDuckGo), `sleep` (minutes, 0 for never) and `allow` (a site
+where blocking is off).
+
+## Known limits
+
+- **Google may ask for a captcha before showing results.** It does this to WebKitGTK browsers on some
+  connections, with or without Artery's own settings. If it keeps happening, choose
+  "Search with DuckDuckGo" in the palette.
+- No extensions, password manager, sync or picture-in-picture.
+- Sites using DRM, such as Netflix, are not expected to play.
+- On laptops with a second, sleeping graphics chip, WebKit wakes it when the first page opens,
+  which can add over a second. If your screen is driven by the Intel or AMD chip, this avoids it, but limits
+  pages to about 60 frames a second:
+
+  ```sh
+  WEBKIT_FORCE_VBLANK_TIMER=1 __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json artery
+  ```
+
+## How it is put together
+
+| File | |
+| --- | --- |
+| `src/main.blood` | Options, start-up, the event loop |
+| `src/browser.blood` | What the browser does: tabs, loading, commands |
+| `src/window.blood` | The window and its widgets |
+| `src/events.blood` | Callbacks from GTK and WebKit, turned into events |
+| `src/native.blood` | The GTK, GLib and WebKit functions Artery calls |
+| `src/address.blood`, `command.blood`, `theme.blood`, `blocker.blood`, `pages.blood`, `store.blood` | Plain logic, tested without a window |
+
+Callbacks only post events. The main loop takes them one at a time and hands each to the browser,
+so state changes in one place.
+
+## Tests
+
+```sh
+blood test                     # logic
+python3 tools/testbed.py serve &    # a private display, so nothing appears on yours
+python3 tools/ui_test.py       # drives the real browser against a local web server
+```
