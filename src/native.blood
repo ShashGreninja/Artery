@@ -1,0 +1,222 @@
+/// The parts of GTK, GLib and WebKit that Artery uses, declared for Blood to call directly.
+/// Pointers to native objects are plain `u64` handles, and C booleans are `i32`.
+namespace artery
+
+pub extern service Gtk {
+    fn init_check() -> i32 = "gtk_init_check"
+
+    fn window_new() -> u64 = "gtk_window_new"
+    fn window_set_title(window: u64, title: std.ffi.CStr) = "gtk_window_set_title"
+    fn window_set_child(window: u64, child: u64) = "gtk_window_set_child"
+    fn window_set_titlebar(window: u64, bar: u64) = "gtk_window_set_titlebar"
+    fn window_set_default_size(window: u64, width: i32, height: i32) = "gtk_window_set_default_size"
+    fn window_present(window: u64) = "gtk_window_present"
+    fn window_fullscreen(window: u64) = "gtk_window_fullscreen"
+    fn window_unfullscreen(window: u64) = "gtk_window_unfullscreen"
+    fn window_is_fullscreen(window: u64) -> i32 = "gtk_window_is_fullscreen"
+    fn window_get_focus(window: u64) -> u64 = "gtk_window_get_focus"
+    fn window_handle_new() -> u64 = "gtk_window_handle_new"
+    fn window_handle_set_child(handle: u64, child: u64) = "gtk_window_handle_set_child"
+    fn window_controls_new(side: i32) -> u64 = "gtk_window_controls_new"
+
+    fn box_new(vertical: i32, spacing: i32) -> u64 = "gtk_box_new"
+    fn box_append(parent: u64, child: u64) = "gtk_box_append"
+    fn box_remove(parent: u64, child: u64) = "gtk_box_remove"
+    fn box_reorder_after(parent: u64, child: u64, sibling: u64) = "gtk_box_reorder_child_after"
+    fn stack_new() -> u64 = "gtk_stack_new"
+    fn stack_add(stack: u64, child: u64) -> u64 = "gtk_stack_add_child"
+    fn stack_remove(stack: u64, child: u64) = "gtk_stack_remove"
+    fn stack_show(stack: u64, child: u64) = "gtk_stack_set_visible_child"
+    fn overlay_new() -> u64 = "gtk_overlay_new"
+    fn overlay_set_child(overlay: u64, child: u64) = "gtk_overlay_set_child"
+    fn overlay_add(overlay: u64, child: u64) = "gtk_overlay_add_overlay"
+    fn scrolled_new() -> u64 = "gtk_scrolled_window_new"
+    fn scrolled_set_child(scrolled: u64, child: u64) = "gtk_scrolled_window_set_child"
+    fn scrolled_set_policy(scrolled: u64, across: i32, down: i32) = "gtk_scrolled_window_set_policy"
+
+    fn button_from_icon(icon: std.ffi.CStr) -> u64 = "gtk_button_new_from_icon_name"
+    fn button_new() -> u64 = "gtk_button_new"
+    fn button_set_child(button: u64, child: u64) = "gtk_button_set_child"
+    fn button_set_icon(button: u64, icon: std.ffi.CStr) = "gtk_button_set_icon_name"
+    fn label_new(text: std.ffi.CStr) -> u64 = "gtk_label_new"
+    fn label_set_text(label: u64, text: std.ffi.CStr) = "gtk_label_set_text"
+    fn label_set_ellipsize(label: u64, mode: i32) = "gtk_label_set_ellipsize"
+    fn label_set_xalign(label: u64, x: f32) = "gtk_label_set_xalign"
+    fn label_set_max_width_chars(label: u64, chars: i32) = "gtk_label_set_max_width_chars"
+    fn entry_new() -> u64 = "gtk_entry_new"
+    fn entry_set_placeholder(entry: u64, text: std.ffi.CStr) = "gtk_entry_set_placeholder_text"
+    fn entry_set_icon(entry: u64, position: i32, icon: Option<std.ffi.CStr>) = "gtk_entry_set_icon_from_icon_name"
+    fn entry_set_icon_tooltip(entry: u64, position: i32, text: Option<std.ffi.CStr>) = "gtk_entry_set_icon_tooltip_text"
+    fn editable_get_text(entry: u64) -> Option<std.ffi.CStr> = "gtk_editable_get_text"
+    fn editable_set_text(entry: u64, text: std.ffi.CStr) = "gtk_editable_set_text"
+    fn editable_select(entry: u64, start: i32, end: i32) = "gtk_editable_select_region"
+
+    fn list_new() -> u64 = "gtk_list_box_new"
+    fn list_append(list: u64, row: u64) = "gtk_list_box_append"
+    fn list_clear(list: u64) = "gtk_list_box_remove_all"
+    fn list_row_at(list: u64, index: i32) -> u64 = "gtk_list_box_get_row_at_index"
+    fn list_select(list: u64, row: u64) = "gtk_list_box_select_row"
+
+    fn set_visible(widget: u64, visible: i32) = "gtk_widget_set_visible"
+    fn set_sensitive(widget: u64, sensitive: i32) = "gtk_widget_set_sensitive"
+    fn set_focusable(widget: u64, focusable: i32) = "gtk_widget_set_focusable"
+    fn set_focus_on_click(widget: u64, focus: i32) = "gtk_widget_set_focus_on_click"
+    fn set_tooltip(widget: u64, text: std.ffi.CStr) = "gtk_widget_set_tooltip_text"
+    fn set_expand(widget: u64, expand: i32) = "gtk_widget_set_hexpand"
+    fn set_expand_down(widget: u64, expand: i32) = "gtk_widget_set_vexpand"
+    fn set_align(widget: u64, align: i32) = "gtk_widget_set_halign"
+    fn set_align_down(widget: u64, align: i32) = "gtk_widget_set_valign"
+    fn set_size(widget: u64, width: i32, height: i32) = "gtk_widget_set_size_request"
+    fn set_margin_top(widget: u64, margin: i32) = "gtk_widget_set_margin_top"
+    fn set_margin_bottom(widget: u64, margin: i32) = "gtk_widget_set_margin_bottom"
+    fn set_margin_start(widget: u64, margin: i32) = "gtk_widget_set_margin_start"
+    fn set_margin_end(widget: u64, margin: i32) = "gtk_widget_set_margin_end"
+    fn add_class(widget: u64, class: std.ffi.CStr) = "gtk_widget_add_css_class"
+    fn remove_class(widget: u64, class: std.ffi.CStr) = "gtk_widget_remove_css_class"
+    fn grab_focus(widget: u64) -> i32 = "gtk_widget_grab_focus"
+    fn is_ancestor(widget: u64, ancestor: u64) -> i32 = "gtk_widget_is_ancestor"
+    fn get_width(widget: u64) -> i32 = "gtk_widget_get_width"
+    fn add_controller(widget: u64, controller: u64) = "gtk_widget_add_controller"
+    fn key_controller_new() -> u64 = "gtk_event_controller_key_new"
+    fn controller_set_phase(controller: u64, phase: i32) = "gtk_event_controller_set_propagation_phase"
+    fn controller_get_widget(controller: u64) -> u64 = "gtk_event_controller_get_widget"
+    fn click_gesture_new() -> u64 = "gtk_gesture_click_new"
+    fn gesture_set_button(gesture: u64, button: u32) = "gtk_gesture_single_set_button"
+
+    fn css_new() -> u64 = "gtk_css_provider_new"
+    fn css_load(provider: u64, css: std.ffi.CStr) = "gtk_css_provider_load_from_string"
+    fn css_use(display: u64, provider: u64, priority: u32) = "gtk_style_context_add_provider_for_display"
+    fn display() -> u64 = "gdk_display_get_default"
+    fn settings() -> u64 = "gtk_settings_get_default"
+}
+
+/// `GValue`: a type and room for one value.
+@repr(C)
+@derive(Copy)
+pub struct Value { kind: u64, data: u64, more: u64 }
+
+/// `GdkRGBA`.
+@repr(C)
+@derive(Copy)
+pub struct Colour { red: f32, green: f32, blue: f32, alpha: f32 }
+
+/// `GError`.
+@repr(C)
+@derive(Copy)
+pub struct NativeError { domain: u32, code: i32, message: u64 }
+
+/// The start of a `GFile **`.
+@repr(C)
+@derive(Copy)
+pub struct FileList { first: u64 }
+
+pub const TYPE_BOOLEAN: u64 = 20
+pub const TYPE_OBJECT: u64 = 80
+
+pub extern service GLib {
+    fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, overwrite: i32) -> i32 = "g_setenv"
+    fn set_program_name(name: std.ffi.CStr) = "g_set_prgname"
+    fn iterate(context: u64, may_block: i32) -> i32 = "g_main_context_iteration"
+    fn timeout(milliseconds: u32, callback: u64, data: u64) -> u32 = "g_timeout_add"
+    fn connect(object: u64, signal: std.ffi.CStr, callback: u64, data: u64, destroy: u64, flags: u32) -> u64 = "g_signal_connect_data"
+    fn ref(object: u64) -> u64 = "g_object_ref"
+    fn ref_sink(object: u64) -> u64 = "g_object_ref_sink"
+    fn unref(object: u64) = "g_object_unref"
+    fn value_init(mut value: Value, kind: u64) -> u64 = "g_value_init"
+    fn value_set_object(mut value: Value, object: u64) = "g_value_set_object"
+    fn value_set_boolean(mut value: Value, on: i32) = "g_value_set_boolean"
+    fn value_unset(mut value: Value) = "g_value_unset"
+    fn set_property(object: u64, name: std.ffi.CStr, value: Value) = "g_object_set_property"
+    fn object_new(kind: u64, count: u32, @ptr names: [std.ffi.CStr], @ptr values: [Value]) -> u64 = "g_object_new_with_properties"
+    fn bytes_new(bytes: [u8]) -> u64 = "g_bytes_new"
+    fn bytes_unref(bytes: u64) = "g_bytes_unref"
+    fn error_free(error: u64) = "g_error_free"
+    fn special_dir(which: i32) -> Option<std.ffi.CStr> = "g_get_user_special_dir"
+    fn open_with_default(uri: std.ffi.CStr, context: u64, error: u64) -> i32 = "g_app_info_launch_default_for_uri"
+
+    fn application_new(id: std.ffi.CStr, flags: u32) -> u64 = "g_application_new"
+    fn application_register(app: u64, cancellable: u64, error: u64) -> i32 = "g_application_register"
+    fn application_is_remote(app: u64) -> i32 = "g_application_get_is_remote"
+    fn application_open(app: u64, @ptr files: [u64], count: i32, hint: std.ffi.CStr) = "g_application_open"
+    fn application_activate(app: u64) = "g_application_activate"
+    fn application_bus(app: u64) -> u64 = "g_application_get_dbus_connection"
+    fn bus_flush(bus: u64, cancellable: u64, error: u64) -> i32 = "g_dbus_connection_flush_sync"
+    fn file_for_uri(uri: std.ffi.CStr) -> u64 = "g_file_new_for_uri"
+    fn file_get_uri(file: u64) -> Option<std.ffi.CStr> = "g_file_get_uri"
+    fn free(memory: u64) = "g_free"
+    fn copy_text(text: u64) -> Option<std.ffi.CStr> = "g_strdup"
+}
+
+pub extern service Web {
+    fn session_new(data: std.ffi.CStr, cache: std.ffi.CStr) -> u64 = "webkit_network_session_new"
+    fn session_new_private() -> u64 = "webkit_network_session_new_ephemeral"
+    fn session_cookies(session: u64) -> u64 = "webkit_network_session_get_cookie_manager"
+    fn session_block_tracking(session: u64, on: i32) = "webkit_network_session_set_itp_enabled"
+    fn cookies_save_in(cookies: u64, file: std.ffi.CStr, kind: i32) = "webkit_cookie_manager_set_persistent_storage"
+
+    fn view_type() -> u64 = "webkit_web_view_get_type"
+    fn view_load(view: u64, uri: std.ffi.CStr) = "webkit_web_view_load_uri"
+    fn view_load_page(view: u64, html: std.ffi.CStr, uri: std.ffi.CStr, base: u64) = "webkit_web_view_load_alternate_html"
+    fn view_reload(view: u64) = "webkit_web_view_reload"
+    fn view_reload_fresh(view: u64) = "webkit_web_view_reload_bypass_cache"
+    fn view_stop(view: u64) = "webkit_web_view_stop_loading"
+    fn view_back(view: u64) = "webkit_web_view_go_back"
+    fn view_forward(view: u64) = "webkit_web_view_go_forward"
+    fn view_can_go_back(view: u64) -> i32 = "webkit_web_view_can_go_back"
+    fn view_can_go_forward(view: u64) -> i32 = "webkit_web_view_can_go_forward"
+    fn view_url(view: u64) -> Option<std.ffi.CStr> = "webkit_web_view_get_uri"
+    fn view_title(view: u64) -> Option<std.ffi.CStr> = "webkit_web_view_get_title"
+    fn view_is_loading(view: u64) -> i32 = "webkit_web_view_is_loading"
+    fn view_progress(view: u64) -> f64 = "webkit_web_view_get_estimated_load_progress"
+    fn view_is_playing(view: u64) -> i32 = "webkit_web_view_is_playing_audio"
+    fn view_is_muted(view: u64) -> i32 = "webkit_web_view_get_is_muted"
+    fn view_set_muted(view: u64, muted: i32) = "webkit_web_view_set_is_muted"
+    fn view_zoom(view: u64) -> f64 = "webkit_web_view_get_zoom_level"
+    fn view_set_zoom(view: u64, zoom: f64) = "webkit_web_view_set_zoom_level"
+    fn view_set_background(view: u64, colour: Colour) = "webkit_web_view_set_background_color"
+    fn view_finder(view: u64) -> u64 = "webkit_web_view_get_find_controller"
+    fn view_settings(view: u64) -> u64 = "webkit_web_view_get_settings"
+    fn view_content(view: u64) -> u64 = "webkit_web_view_get_user_content_manager"
+    fn view_run(view: u64, script: std.ffi.CStr, length: i64, world: u64, source: u64, cancellable: u64, callback: u64, data: u64) = "webkit_web_view_evaluate_javascript"
+    fn view_state(view: u64) -> u64 = "webkit_web_view_get_session_state"
+    fn view_restore(view: u64, state: u64) = "webkit_web_view_restore_session_state"
+    fn view_history(view: u64) -> u64 = "webkit_web_view_get_back_forward_list"
+    fn view_go_to(view: u64, item: u64) = "webkit_web_view_go_to_back_forward_list_item"
+    fn history_current(history: u64) -> u64 = "webkit_back_forward_list_get_current_item"
+    fn state_unref(state: u64) = "webkit_web_view_session_state_unref"
+
+    fn settings_new() -> u64 = "webkit_settings_new"
+    fn settings_allow_inspector(settings: u64, on: i32) = "webkit_settings_set_enable_developer_extras"
+    fn settings_need_gesture(settings: u64, on: i32) = "webkit_settings_set_media_playback_requires_user_gesture"
+
+    fn find(finder: u64, text: std.ffi.CStr, options: u32, limit: u32) = "webkit_find_controller_search"
+    fn find_next(finder: u64) = "webkit_find_controller_search_next"
+    fn find_previous(finder: u64) = "webkit_find_controller_search_previous"
+    fn find_done(finder: u64) = "webkit_find_controller_search_finish"
+
+    fn content_new() -> u64 = "webkit_user_content_manager_new"
+    fn content_add_filter(content: u64, filter: u64) = "webkit_user_content_manager_add_filter"
+    fn content_clear_filters(content: u64) = "webkit_user_content_manager_remove_all_filters"
+    fn filters_new(folder: std.ffi.CStr) -> u64 = "webkit_user_content_filter_store_new"
+    fn filters_load(store: u64, id: std.ffi.CStr, cancellable: u64, callback: u64, data: u64) = "webkit_user_content_filter_store_load"
+    fn filters_load_finish(store: u64, result: u64, error: u64) -> u64 = "webkit_user_content_filter_store_load_finish"
+    fn filters_save(store: u64, id: std.ffi.CStr, source: u64, cancellable: u64, callback: u64, data: u64) = "webkit_user_content_filter_store_save"
+    fn filters_save_finish(store: u64, result: u64, mut error: u64) -> u64 = "webkit_user_content_filter_store_save_finish"
+    fn filter_unref(filter: u64) = "webkit_user_content_filter_unref"
+
+    fn decision_ignore(decision: u64) = "webkit_policy_decision_ignore"
+    fn decision_download(decision: u64) = "webkit_policy_decision_download"
+    fn decision_action(decision: u64) -> u64 = "webkit_navigation_policy_decision_get_navigation_action"
+    fn action_button(action: u64) -> u32 = "webkit_navigation_action_get_mouse_button"
+    fn action_modifiers(action: u64) -> u32 = "webkit_navigation_action_get_modifiers"
+    fn action_kind(action: u64) -> i32 = "webkit_navigation_action_get_navigation_type"
+    fn action_is_gesture(action: u64) -> i32 = "webkit_navigation_action_is_user_gesture"
+    fn action_request(action: u64) -> u64 = "webkit_navigation_action_get_request"
+    fn request_url(request: u64) -> Option<std.ffi.CStr> = "webkit_uri_request_get_uri"
+    fn response_is_supported(decision: u64) -> i32 = "webkit_response_policy_decision_is_mime_type_supported"
+    fn response_is_page(decision: u64) -> i32 = "webkit_response_policy_decision_is_main_frame_main_resource"
+
+    fn download_set_destination(download: u64, path: std.ffi.CStr) = "webkit_download_set_destination"
+    fn download_progress(download: u64) -> f64 = "webkit_download_get_estimated_progress"
+    fn download_cancel(download: u64) = "webkit_download_cancel"
+}

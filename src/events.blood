@@ -1,0 +1,258 @@
+/// Native callbacks. Each one only posts an event; the main loop in `main` does the work.
+/// This keeps every change to the browser's state in one place and out of C's hands.
+namespace artery
+
+pub enum Event {
+    Run { command: Command }
+    Pressed { widget: u64 }
+    MiddleClicked { widget: u64 }
+    Edited { entry: u64 }
+    RowChosen { list: u64, row: i32 }
+    PanelMove { down: bool }
+    Escape
+    FocusMoved
+    ViewChanged { view: u64 }
+    Loaded { view: u64, stage: i32 }
+    LoadFailed { view: u64, url: str, reason: str }
+    Untrusted { view: u64, url: str }
+    Crashed { view: u64 }
+    ViewClosed { view: u64 }
+    Popup { view: u64, opener: u64 }
+    OpenBehind { url: str }
+    OpenOutside { url: str }
+    /// Another launch of Artery handed over; an empty address means just come to the front.
+    OpenHere { url: str }
+    FilterLoaded { store: u64, result: u64 }
+    FilterSaved { store: u64, result: u64 }
+    DownloadNamed { download: u64, name: str }
+    DownloadMoved { download: u64 }
+    DownloadDone { download: u64 }
+    DownloadFailed { download: u64 }
+    Found { count: i64 }
+    Tick
+    ToastOver
+}
+
+/// Events waiting for the main loop, plus the little that callbacks must decide on the spot.
+pub struct Mailbox {
+    pub events: Vec<Event>
+    /// Set while Artery itself changes an entry, so that is not mistaken for typing.
+    pub quiet: bool
+    /// Whether the suggestion panel is open and owns the arrow keys.
+    pub panel_open: bool
+    /// Whether Escape should close something of Artery's before the page hears of it.
+    pub escape_wanted: bool
+}
+
+pub fn Mailbox.new() -> Mailbox { Mailbox { events: [], quiet: false, panel_open: false, escape_wanted: false } }
+
+/// Addresses of the callbacks below, for handing to C.
+pub extern service Calls {
+    @c_symbol("artery_on_pressed") fn pressed() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("artery_on_middle_click") fn middle_click() -> std.ffi.CFn<fn(u64, i32, f64, f64, u64) -> ()>
+    @c_symbol("artery_on_edited") fn edited() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("artery_on_row") fn row() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("artery_on_key") fn key() -> std.ffi.CFn<fn(u64, u32, u32, u32, u64) -> i32>
+    @c_symbol("artery_on_focus") fn focus() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("artery_on_close") fn close() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("artery_on_view_changed") fn view_changed() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("artery_on_load") fn load() -> std.ffi.CFn<fn(u64, i32, u64) -> ()>
+    @c_symbol("artery_on_load_failed") fn load_failed() -> std.ffi.CFn<fn(u64, i32, Option<std.ffi.CStr>, NativeError, u64) -> i32>
+    @c_symbol("artery_on_untrusted") fn untrusted() -> std.ffi.CFn<fn(u64, Option<std.ffi.CStr>, u64, u32, u64) -> i32>
+    @c_symbol("artery_on_crash") fn crash() -> std.ffi.CFn<fn(u64, i32, u64) -> ()>
+    @c_symbol("artery_on_view_closed") fn view_closed() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("artery_on_create") fn create() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>
+    @c_symbol("artery_on_policy") fn policy() -> std.ffi.CFn<fn(u64, u64, i32, u64) -> i32>
+    @c_symbol("artery_on_filter_loaded") fn filter_loaded() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("artery_on_filter_saved") fn filter_saved() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("artery_on_download") fn download() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("artery_on_download_named") fn download_named() -> std.ffi.CFn<fn(u64, Option<std.ffi.CStr>, u64) -> i32>
+    @c_symbol("artery_on_download_moved") fn download_moved() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("artery_on_download_done") fn download_done() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("artery_on_download_failed") fn download_failed() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("artery_on_found") fn found() -> std.ffi.CFn<fn(u64, u32, u64) -> ()>
+    @c_symbol("artery_on_not_found") fn not_found() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("artery_on_open") fn open() -> std.ffi.CFn<fn(u64, FileList, i32, u64, u64) -> ()>
+    @c_symbol("artery_on_activate") fn activate() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("artery_on_tick") fn tick() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("artery_on_toast_over") fn toast_over() -> std.ffi.CFn<fn(u64) -> i32>
+}
+
+priv fn post(mailbox: u64, move event: Event) {
+    let m = std.hot.box_take<Mailbox>(mailbox)
+    m.events.push(move event)
+    std.hot.box_put<Mailbox>(mailbox, move m)
+}
+
+/// A copy of a C string; empty for `NULL` or text that is not UTF-8.
+pub fn text_of(c: Option<std.ffi.CStr>) -> str {
+    match c { .Some(t) => t.to_str() ?? "", .None => "" }
+}
+
+@c_fn("artery_on_pressed")
+priv fn on_pressed(widget: u64, box: u64) { post(box, .Pressed { widget }) }
+
+@c_fn("artery_on_middle_click")
+priv fn on_middle_click(gesture: u64, _presses: i32, _x: f64, _y: f64, box: u64) needs { Gtk } {
+    post(box, .MiddleClicked { widget: Gtk.controller_get_widget(gesture) })
+}
+
+@c_fn("artery_on_edited")
+priv fn on_edited(entry: u64, box: u64) {
+    let quiet = std.hot.with_box<Mailbox, bool>(box) { m => m.quiet }
+    if !quiet { post(box, .Edited { entry }) }
+}
+
+@c_fn("artery_on_row")
+priv fn on_row(list: u64, row: u64, box: u64) needs { Rows } { post(box, .RowChosen { list, row: Rows.index(row) }) }
+
+pub extern service Rows { fn index(row: u64) -> i32 = "gtk_list_box_row_get_index" }
+
+@c_fn("artery_on_key")
+priv fn on_key(_controller: u64, key: u32, _code: u32, held: u32, box: u64) -> i32 {
+    if shortcut(key, held) is .Some(command) { post(box, .Run { command }); return 1 }
+    let (panel, escape) = std.hot.with_box<Mailbox, (bool, bool)>(box) { m => (m.panel_open, m.escape_wanted) }
+    if panel && (key == KEY_UP || key == KEY_DOWN) { post(box, .PanelMove { down: key == KEY_DOWN }); return 1 }
+    if key == KEY_ESCAPE { post(box, .Escape); return if escape { 1 } else { 0 } }
+    0
+}
+
+@c_fn("artery_on_focus")
+priv fn on_focus(_window: u64, _property: u64, box: u64) { post(box, .FocusMoved) }
+
+@c_fn("artery_on_close")
+priv fn on_close(_window: u64, box: u64) -> i32 { post(box, .Run { command: .Quit }); 1 }
+
+@c_fn("artery_on_view_changed")
+priv fn on_view_changed(view: u64, _property: u64, box: u64) { post(box, .ViewChanged { view }) }
+
+@c_fn("artery_on_load")
+priv fn on_load(view: u64, stage: i32, box: u64) { post(box, .Loaded { view, stage }) }
+
+@c_fn("artery_on_load_failed")
+priv fn on_load_failed(view: u64, _stage: i32, url: Option<std.ffi.CStr>, error: NativeError, box: u64) -> i32 needs { GLib } {
+    // Stopping, or turning a page into a download or another tab, is not a failure.
+    let stopped = error.code == 302 || error.code == 102 || error.code == 204
+    if !stopped {
+        let message = GLib.copy_text(error.message)
+        post(box, .LoadFailed { view, url: text_of(url), reason: text_of(message) })
+        if message is .Some(m) { GLib.free(m.as_ptr()) }
+    }
+    1
+}
+
+@c_fn("artery_on_untrusted")
+priv fn on_untrusted(view: u64, url: Option<std.ffi.CStr>, _certificate: u64, _problems: u32, box: u64) -> i32 {
+    post(box, .Untrusted { view, url: text_of(url) })
+    1
+}
+
+@c_fn("artery_on_crash")
+priv fn on_crash(view: u64, _reason: i32, box: u64) { post(box, .Crashed { view }) }
+
+@c_fn("artery_on_view_closed")
+priv fn on_view_closed(view: u64, box: u64) { post(box, .ViewClosed { view }) }
+
+/// A page opened a window. It must get its view at once, linked to the page that asked.
+@c_fn("artery_on_create")
+priv fn on_create(opener: u64, _action: u64, box: u64) -> u64 needs { GLib, Web } {
+    let view = GLib.ref_sink(new_view(opener, 0, Web.view_content(opener), Web.view_settings(opener)))
+    post(box, .Popup { view, opener })
+    view
+}
+
+/// Makes a view, either linked to `opener` or using `session`.
+pub fn new_view(opener: u64, session: u64, content: u64, settings: u64) -> u64 needs { GLib, Web } {
+    let first = if opener != 0 { opener } else { session }
+    let values: [Value; 3] = [object_value(first), object_value(content), object_value(settings)]
+    if opener != 0 {
+        GLib.object_new(Web.view_type(), 3, [c"related-view", c"user-content-manager", c"settings"], values)
+    } else {
+        GLib.object_new(Web.view_type(), 3, [c"network-session", c"user-content-manager", c"settings"], values)
+    }
+}
+
+priv fn object_value(object: u64) -> Value needs { GLib } {
+    let v = Value { kind: 0, data: 0, more: 0 }
+    let _ = GLib.value_init(mut v, TYPE_OBJECT)
+    GLib.value_set_object(mut v, object)
+    v
+}
+
+/// Decides what a click or a response turns into: a page, a new tab, a download or another program.
+@c_fn("artery_on_policy")
+priv fn on_policy(_view: u64, decision: u64, kind: i32, box: u64) -> i32 needs { Web } {
+    if kind == 2 {
+        if Web.response_is_page(decision) != 0 && Web.response_is_supported(decision) == 0 {
+            Web.decision_download(decision)
+            return 1
+        }
+        return 0
+    }
+    let action = Web.decision_action(decision)
+    let url = text_of(Web.request_url(Web.action_request(action)))
+    if artery.address.is_external(url) {
+        Web.decision_ignore(decision)
+        if Web.action_is_gesture(action) != 0 { post(box, .OpenOutside { url: move url }) }
+        return 1
+    }
+    let clicked = Web.action_kind(action) == 0
+    let aside = Web.action_button(action) == 2 || Web.action_modifiers(action) & CONTROL != 0
+    if kind == 0 && clicked && aside {
+        Web.decision_ignore(decision)
+        post(box, .OpenBehind { url: move url })
+        return 1
+    }
+    0
+}
+
+@c_fn("artery_on_filter_loaded")
+priv fn on_filter_loaded(store: u64, result: u64, box: u64) needs { GLib } { post(box, .FilterLoaded { store, result: GLib.ref(result) }) }
+
+@c_fn("artery_on_filter_saved")
+priv fn on_filter_saved(store: u64, result: u64, box: u64) needs { GLib } { post(box, .FilterSaved { store, result: GLib.ref(result) }) }
+
+@c_fn("artery_on_download")
+priv fn on_download(_session: u64, download: u64, box: u64) needs { GLib, Calls } {
+    let d = GLib.ref(download)
+    let _ = GLib.connect(d, c"decide-destination", Calls.download_named().raw(), box, 0, 0)
+    let _ = GLib.connect(d, c"notify::estimated-progress", Calls.download_moved().raw(), box, 0, 0)
+    let _ = GLib.connect(d, c"finished", Calls.download_done().raw(), box, 0, 0)
+    let _ = GLib.connect(d, c"failed", Calls.download_failed().raw(), box, 0, 0)
+}
+
+@c_fn("artery_on_download_named")
+priv fn on_download_named(download: u64, name: Option<std.ffi.CStr>, box: u64) -> i32 { post(box, .DownloadNamed { download, name: text_of(name) }); 1 }
+
+@c_fn("artery_on_download_moved")
+priv fn on_download_moved(download: u64, _property: u64, box: u64) { post(box, .DownloadMoved { download }) }
+
+@c_fn("artery_on_download_done")
+priv fn on_download_done(download: u64, box: u64) { post(box, .DownloadDone { download }) }
+
+@c_fn("artery_on_download_failed")
+priv fn on_download_failed(download: u64, _error: u64, box: u64) { post(box, .DownloadFailed { download }) }
+
+@c_fn("artery_on_found")
+priv fn on_found(_finder: u64, count: u32, box: u64) { post(box, .Found { count: count.to_i64() }) }
+
+@c_fn("artery_on_not_found")
+priv fn on_not_found(_finder: u64, box: u64) { post(box, .Found { count: 0 }) }
+
+/// Another launch sends one address at a time, so only the first file is read.
+@c_fn("artery_on_open")
+priv fn on_open(_app: u64, files: FileList, _count: i32, _hint: u64, box: u64) needs { GLib } {
+    if GLib.file_get_uri(files.first) is .Some(uri) {
+        post(box, .OpenHere { url: uri.to_str() ?? "" })
+        GLib.free(uri.as_ptr())
+    }
+}
+
+@c_fn("artery_on_activate")
+priv fn on_activate(_app: u64, box: u64) { post(box, .OpenHere { url: "" }) }
+
+@c_fn("artery_on_tick")
+priv fn on_tick(box: u64) -> i32 { post(box, .Tick); 1 }
+
+@c_fn("artery_on_toast_over")
+priv fn on_toast_over(box: u64) -> i32 { post(box, .ToastOver); 0 }
