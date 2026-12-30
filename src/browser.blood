@@ -15,6 +15,8 @@ pub struct Tab {
     /// Set while the first page waits for the blocking rules to load.
     waiting: bool
     loading: bool
+    /// Shares its process with a tab it opened, or that opened it.
+    linked: bool
     playing: bool
     muted: bool
     /// Showing one of Artery's own error pages.
@@ -104,7 +106,7 @@ priv fn Browser.insert_tab(mut b: Browser, at: u64, url: str, title: str) needs 
     let after = if at == 0 { 0 } else { b.tabs[at - 1].button.root }
     Gtk.box_reorder_after(b.w.tabs, button.root, after)
     let tab = Tab {
-        id: b.next_id, view: 0, saved: 0, url: url.clone(), title: title.clone(), waiting: false, loading: false
+        id: b.next_id, view: 0, saved: 0, url: url.clone(), title: title.clone(), waiting: false, loading: false, linked: false
         playing: false, muted: false, broken: false, recorded: "", used: seconds(), button
     }
     b.next_id += 1
@@ -329,6 +331,8 @@ priv fn Browser.sleep(mut b: Browser, at: u64) needs { Native } {
     let view = b.tabs[at].view
     b.tabs[at].saved = Web.view_state(view)
     b.tabs[at].view = 0
+    // WebKit would otherwise keep the page's process around, freeing nothing.
+    if !b.tabs[at].linked { Web.view_end_process(view) }
     b.drop_view(view)
     set_class(b.tabs[at].button.root, c"asleep", true)
 }
@@ -780,6 +784,8 @@ pub fn Browser.handle(mut b: Browser, move event: Event) needs { Native, Machine
             b.adopt(view)
             b.insert_tab(at, "", "")
             b.tabs[at].view = view
+            b.tabs[at].linked = true
+            if at > 0 && b.tabs[at - 1].view == opener { b.tabs[at - 1].linked = true }
             b.show(at)
         }
         .OpenBehind { url } => {

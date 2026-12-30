@@ -185,6 +185,7 @@ pub extern service Web {
     fn view_content(view: u64) -> u64 = "webkit_web_view_get_user_content_manager"
     fn view_state(view: u64) -> u64 = "webkit_web_view_get_session_state"
     fn view_restore(view: u64, state: u64) = "webkit_web_view_restore_session_state"
+    fn view_end_process(view: u64) = "webkit_web_view_terminate_web_process"
     fn view_history(view: u64) -> u64 = "webkit_web_view_get_back_forward_list"
     fn view_go_to(view: u64, item: u64) = "webkit_web_view_go_to_back_forward_list_item"
     fn history_current(history: u64) -> u64 = "webkit_back_forward_list_get_current_item"
