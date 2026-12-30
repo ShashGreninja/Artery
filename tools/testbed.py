@@ -66,9 +66,6 @@ def serve(size):
         call(RD, rd, RS, "NotifyKeyboardKeysym", GLib.Variant("(ub)", (sym, down)))
         time.sleep(0.012)
 
-    # The first key press on a new display is lost, so spend one on nothing.
-    press(MODS["shift"], True); press(MODS["shift"], False)
-
     def handle(req):
         op, a = req[0], req[1:]
         if op == "run":
@@ -79,7 +76,7 @@ def serve(size):
         if op == "key":
             parts = a[0].lower().split("+")
             last = parts[-1]
-            syms = [MODS[p] for p in parts[:-1]] + [KEYS.get(last) or ord(last)]
+            syms = [MODS[p] for p in parts[:-1]] + [KEYS.get(last) or MODS.get(last) or ord(last)]
             for s in syms: press(s, True)
             for s in reversed(syms): press(s, False)
         elif op == "type":
@@ -108,6 +105,9 @@ def serve(size):
                 call(RD, rd, RS, "NotifyPointerMotionRelative", GLib.Variant("(dd)", (1.0 if x % 2 else -1.0, 0.0))); x += 1; time.sleep(0.05)
             if p.poll() is None: p.kill(); return "timed out"
         return "ok"
+
+    # The first key press and click on a new display are lost, so spend them on nothing.
+    handle(["key", "shift"]); handle(["click", 5, 5])
 
     if os.path.exists(SOCK): os.unlink(SOCK)
     srv = socket.socket(socket.AF_UNIX); srv.bind(SOCK); os.chmod(SOCK, 0o600); srv.listen(4)
