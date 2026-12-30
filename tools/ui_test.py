@@ -246,9 +246,13 @@ def test_unreachable_site_shows_a_page():
 
 def test_unused_tabs_sleep_but_playing_ones_do_not():
     a = Artery(BASE + "/one", settings="sleep\t1\n"); wait(lambda: said("one shown"), "page one")
-    a.key("ctrl+t"); a.type(f"{BASE}/two"); a.key("enter"); wait(lambda: said("two shown"), "page two")
-    n = len(a.children("WebKitWebProcess")); wait(lambda: len(a.children("WebKitWebProcess")) < n, "the tab to sleep", 100)
-    seen.clear(); a.key("ctrl+1"); wait(lambda: said("one shown"), "the tab to wake"); a.quit()
+    a.key("ctrl+t"); a.type(f"{BASE}/video"); a.key("enter"); wait(lambda: said("frames"), "the player"); a.click(300, 200)
+    wait(lambda: says()[-1].startswith("{") and json.loads(says()[-1])["t"] > 0.5, "the video to play")
+    a.key("ctrl+t"); a.type(f"{BASE}/two"); a.key("enter"); wait(lambda: said("two shown"), "page two"); left = time.time()
+    n = len(a.children("WebKitWebProcess")); wait(lambda: len(a.children("WebKitWebProcess")) < n, "the unused tab to sleep", 100)
+    time.sleep(max(0, left + 92 - time.time())); seen.clear()
+    wait(lambda: any(x.startswith("{") for x in says()), "the playing tab to still be awake")
+    seen.clear(); a.key("ctrl+1"); wait(lambda: said("one shown"), "the unused tab to wake"); a.quit()
 
 
 if __name__ == "__main__":
