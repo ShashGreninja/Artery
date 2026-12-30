@@ -90,9 +90,9 @@ pub fn main() -> u8 {
             let w = Window.open(mailbox, options.private)
             let b = Browser.new(mailbox, w, options.private, move dirs)
             let restored = !options.private && b.restore_tabs()
-            if !restored { b.new_tab() }
+            for u in options.urls { b.queue_tab(u) }
+            if !restored && options.urls.is_empty() { b.new_tab() }
             Gtk.window_present(w.window)
-            for u in options.urls { b.handle(.OpenHere { url: u.clone() }) }
             b
         }
         // Pages start loading only after the window is on screen.

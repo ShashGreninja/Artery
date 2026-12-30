@@ -7,7 +7,7 @@ pub enum Command {
     GoToTab { index: u64 }
     FocusAddress, OpenPalette, Find
     Back, Forward, Reload, ReloadFresh, Stop
-    Bookmark, ToggleMute, PictureInPicture, ToggleBlocking
+    Bookmark, ToggleMute, ToggleBlocking
     ZoomIn, ZoomOut, ZoomReset, Fullscreen
     PrivateWindow, Quit
     UseTheme { index: u64 }
@@ -34,7 +34,6 @@ pub fn commands() -> Vec<CommandInfo> {
         CommandInfo { name: "Reload without cache", keys: "Ctrl+Shift+R", command: .ReloadFresh },
         CommandInfo { name: "Bookmark this page", keys: "Ctrl+D", command: .Bookmark },
         CommandInfo { name: "Mute or unmute tab", keys: "Ctrl+M", command: .ToggleMute },
-        CommandInfo { name: "Pop out video", keys: "Ctrl+Shift+P", command: .PictureInPicture },
         CommandInfo { name: "Turn blocking on or off for this site", keys: "Ctrl+Shift+B", command: .ToggleBlocking },
         CommandInfo { name: "Zoom in", keys: "Ctrl++", command: .ZoomIn },
         CommandInfo { name: "Zoom out", keys: "Ctrl+-", command: .ZoomOut },
@@ -95,7 +94,7 @@ pub fn shortcut(key: u32, held: u32) -> Option<Command> {
     if shift {
         return match letter {
             't' => .Some(.ReopenTab), 'r' => .Some(.ReloadFresh), 'n' => .Some(.PrivateWindow)
-            'p' => .Some(.PictureInPicture), 'b' => .Some(.ToggleBlocking), _ => .None
+            'b' => .Some(.ToggleBlocking), _ => .None
         }
     }
     if key >= '1' && key <= '9' { return .Some(.GoToTab { index: (key - '1').to_u64() }) }

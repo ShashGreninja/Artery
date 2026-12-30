@@ -183,7 +183,6 @@ pub extern service Web {
     fn view_finder(view: u64) -> u64 = "webkit_web_view_get_find_controller"
     fn view_settings(view: u64) -> u64 = "webkit_web_view_get_settings"
     fn view_content(view: u64) -> u64 = "webkit_web_view_get_user_content_manager"
-    fn view_run(view: u64, script: std.ffi.CStr, length: i64, world: u64, source: u64, cancellable: u64, callback: u64, data: u64) = "webkit_web_view_evaluate_javascript"
     fn view_state(view: u64) -> u64 = "webkit_web_view_get_session_state"
     fn view_restore(view: u64, state: u64) = "webkit_web_view_restore_session_state"
     fn view_history(view: u64) -> u64 = "webkit_web_view_get_back_forward_list"

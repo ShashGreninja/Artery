@@ -7,6 +7,7 @@ the real desktop's windows, keyboard or pointer.
   testbed.py serve [WxH]         start it; stays in the foreground
   testbed.py run CMD...          start a program on it (prints its pid)
   testbed.py key ctrl+t          press a key combination
+  testbed.py hold ctrl 1|0       hold or release a modifier
   testbed.py type "some text"    type text
   testbed.py click X Y [button]  click at a position
   testbed.py scroll N            scroll by N wheel steps
@@ -65,6 +66,9 @@ def serve(size):
         call(RD, rd, RS, "NotifyKeyboardKeysym", GLib.Variant("(ub)", (sym, down)))
         time.sleep(0.012)
 
+    # The first key press on a new display is lost, so spend one on nothing.
+    press(MODS["shift"], True); press(MODS["shift"], False)
+
     def handle(req):
         op, a = req[0], req[1:]
         if op == "run":
@@ -82,6 +86,8 @@ def serve(size):
             for ch in a[0]:
                 sym = ord(ch) if ord(ch) < 256 else 0x1000000 + ord(ch)
                 press(sym, True); press(sym, False)
+        elif op == "hold":
+            press(MODS[a[0]], bool(int(a[1])))
         elif op in ("click", "move"):
             call(RD, rd, RS, "NotifyPointerMotionAbsolute", GLib.Variant("(sdd)", (stream, float(a[0]), float(a[1]))))
             time.sleep(0.05)

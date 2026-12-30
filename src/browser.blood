@@ -121,6 +121,13 @@ pub fn Browser.new_tab(mut b: Browser) needs { Native, Machine } {
     b.show(at)
 }
 
+/// Adds a tab for `url`, which loads once the window is drawn.
+pub fn Browser.queue_tab(mut b: Browser, url: str) needs { Native, Machine } {
+    let at = b.tabs.len()
+    b.insert_tab(at, url, "")
+    b.front = at
+}
+
 /// Restores the tabs of the last launch, asleep. Returns whether there were any.
 pub fn Browser.restore_tabs(mut b: Browser) -> bool needs { Native, Machine } {
     let front: u64 = 0
@@ -628,10 +635,6 @@ pub fn Browser.run(mut b: Browser, command: Command) needs { Native, Machine } {
             Web.view_set_muted(view, if b.tabs[at].muted { 0 } else { 1 })
             b.view_changed(at)
         }
-        .PictureInPicture => if view != 0 {
-            let script = "(()=>{const v=[...document.querySelectorAll('video')].sort((a,b)=>b.clientWidth-a.clientWidth)[0];if(!v)return;document.pictureInPictureElement?document.exitPictureInPicture():v.requestPictureInPicture()})()"
-            Web.view_run(view, c(script), -1, 0, 0, 0, 0, 0)
-        }
         .ToggleBlocking => b.toggle_blocking()
         .ZoomIn => b.zoom(1.1)
         .ZoomOut => b.zoom(1.0 / 1.1)
@@ -825,7 +828,11 @@ pub fn Browser.handle(mut b: Browser, move event: Event) needs { Native, Machine
         .Found { count } => if b.find_open {
             Gtk.label_set_text(b.w.find_count, c(if count == 0 { "No matches" } else if count == 1 { "1 match" } else { "$count matches" }))
         }
-        .Ready => { let at = b.front; b.show(at) }
+        .Ready => {
+            // An empty tab is already on show, and may have typing in it by now.
+            let at = b.front
+            if !b.tabs[at].url.is_empty() && b.tabs[at].view == 0 { b.show(at) }
+        }
         .Tick => { b.sleep_unused(); if b.tabs_changed { b.save_tabs() } }
         .ToastOver => { b.toasts -= 1; if b.toasts == 0 { Gtk.set_visible(b.w.toast, 0) } }
     }

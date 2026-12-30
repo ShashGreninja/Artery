@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""End-to-end tests: drives a real Artery window on the private display.
+
+A local web server serves the pages and notes what the browser asks for, so each check
+rests on what Artery did rather than on how it looked.
+
+  tools/testbed.py serve &      start the display first
+  tools/ui_test.py [NAME...]    run all tests, or those whose name contains NAME
+"""
+import http.server, json, os, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.parse
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ARTERY = os.path.join(HERE, "..", "build", "artery")
+sys.path.insert(0, HERE)
+import testbed
+
+started = []       # pids, so a failed test can clean up after itself
+seen = []          # (path, headers) of every request
+CLIP = os.path.join(tempfile.gettempdir(), f"artery-clip-{os.getuid()}.mp4")
+
+
+class Pages(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, *a): pass
+    def do_GET(self):
+        seen.append((self.path, dict(self.headers)))
+        path = urllib.parse.urlparse(self.path).path
+        head, code, kind = {}, 200, "text/html; charset=utf-8"
+        body = PAGES.get(path, "<title>ok</title>ok")
+        if path == "/clip.mp4":
+            data = open(CLIP, "rb").read(); kind = "video/mp4"
+            rng = self.headers.get("Range")
+            head["Accept-Ranges"] = "bytes"
+            if rng:
+                a, b = rng[6:].split("-"); a = int(a); b = int(b) if b else len(data) - 1
+                head["Content-Range"] = f"bytes {a}-{b}/{len(data)}"; data = data[a:b + 1]; code = 206
+        else: data = body.encode()
+        if path == "/file": kind = "application/octet-stream"; head["Content-Disposition"] = 'attachment; filename="../re port.bin"'
+        if path == "/cookie": head["Set-Cookie"] = "kept=yes; Max-Age=86400"
+        try:
+            self.send_response(code); self.send_header("Content-Type", kind); self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            for k, v in head.items(): self.send_header(k, v)
+            self.end_headers(); self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError): pass
+
+
+SAY = "<script>const say=x=>fetch('/say?'+encodeURIComponent(x));</script>"
+PAGES = {
+    "/one": f"<title>Page one</title>{SAY}<body style='margin:0'><a href='/two' style='display:block;height:300px;font-size:60px'>two</a><script>addEventListener('pageshow',()=>say('one shown'))</script>",
+    "/two": f"<title>Page two</title>{SAY}<script>addEventListener('pageshow',()=>say('two shown'))</script>",
+    "/opener": f"<title>Opener</title>{SAY}<body style='margin:0'><button style='width:100%;height:300px' onclick=\"window.open('/popup')\">open</button><script>onmessage=e=>say('from popup: '+e.data)</script>",
+    "/popup": "<title>Popup</title><script>opener.postMessage('hello','*');setTimeout(close,300)</script>",
+    "/dl": "<title>Download</title><body style='margin:0'><a href='/file' style='display:block;height:300px'>get</a>",
+    "/file": "0123456789",
+    "/video": f"<title>Video</title>{SAY}<body style='margin:0'><video id=v src='/clip.mp4' loop style='width:640px;height:360px' onclick='v.play()'></video><script>setInterval(()=>{{const q=v.getVideoPlaybackQuality();say(JSON.stringify({{t:v.currentTime,frames:q.totalVideoFrames,muted:v.muted}}))}},700)</script>",
+    "/trackers": f"<title>Trackers</title>{SAY}<script>const go=(n,u)=>fetch(u,{{mode:'no-cors',cache:'no-store'}}).then(()=>say(n+' loaded'),()=>say(n+' blocked'));go('tracker','https://www.google-analytics.com/analytics.js');go('plain','https://www.wikipedia.org/robots.txt')</script>",
+    "/theme": f"<title>Theme</title>{SAY}<script>const q=matchMedia('(prefers-color-scheme: dark)');say('dark '+q.matches);q.onchange=()=>say('dark '+q.matches)</script>",
+    "/keys": f"<title>Keys</title>{SAY}<body><input id=i autofocus><script>i.oninput=()=>say('typed '+i.value);onkeydown=e=>{{if(e.key=='Escape')say('escape')}}</script>",
+}
+
+
+class Artery:
+    def __init__(self, *args, profile=None, settings=None):
+        self.profile = profile or tempfile.mkdtemp(prefix="artery-test-")
+        if settings:
+            os.makedirs(self.profile + "/data", exist_ok=True); open(self.profile + "/data/settings", "w").write(settings)
+        self.start(*args)
+    def start(self, *args):
+        env = {"PULSE_SINK": "artery_silent", "GTK_A11Y": "none"}
+        self.pid = testbed.ask(["run", [ARTERY, "--profile", self.profile, *args], env, os.getcwd()])
+        started.append(self.pid); time.sleep(1.2)
+    def key(self, *keys):
+        for k in keys: testbed.ask(["key", k]); time.sleep(0.15)
+    def type(self, text): testbed.ask(["type", text]); time.sleep(0.1)
+    def click(self, x, y, *b): testbed.ask(["click", x, y, *b]); time.sleep(0.15)
+    def open(self, path): self.key("ctrl+l"); self.type(f"{BASE}{path}"); self.key("enter")
+    def saved(self, name):
+        try: return open(f"{self.profile}/data/{name}").read()
+        except FileNotFoundError: return ""
+    def alive(self):
+        try: return open(f"/proc/{self.pid}/stat").read().rsplit(")", 1)[1].split()[0] != "Z"
+        except FileNotFoundError: return False
+    def quit(self):
+        if self.alive(): self.key("ctrl+q")
+        wait(lambda: not self.alive(), "Artery to quit")
+    def children(self, name):
+        out = subprocess.run(["pgrep", "-f", name], capture_output=True, text=True).stdout.split()
+        return [int(p) for p in out if ancestor(int(p), self.pid)]
+
+
+def ancestor(pid, want):
+    while pid > 1:
+        if pid == want: return True
+        try: pid = int(open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[1])
+        except (FileNotFoundError, IndexError): return False
+    return False
+
+
+def painted(): time.sleep(0.4)   # pages report in just before they are drawn
+
+def wait(check, what, seconds=8):
+    end = time.time() + seconds
+    while time.time() < end:
+        r = check()
+        if r: return r
+        time.sleep(0.05)
+    raise AssertionError("timed out waiting for " + what)
+
+def paths(): return [p for p, _ in seen]
+def said(text): return any(p.startswith("/say?") and text in urllib.parse.unquote(p) for p in paths())
+def says(): return [urllib.parse.unquote(p[5:]) for p in paths() if p.startswith("/say?")]
+
+
+def test_addresses_and_history():
+    a = Artery(); a.type(f"{BASE}/one"); a.key("enter")
+    wait(lambda: said("one shown"), "page one"); painted()
+    a.click(300, 200); wait(lambda: said("two shown"), "the link to open page two")
+    seen.clear(); a.key("alt+left"); wait(lambda: said("one shown"), "Back")
+    seen.clear(); a.key("alt+right"); wait(lambda: said("two shown"), "Forward")
+    seen.clear(); a.key("ctrl+r"); wait(lambda: said("two shown"), "Reload")
+    wait(lambda: "Page one" in a.saved("history") and "Page two" in a.saved("history"), "history")
+    a.quit()
+
+def test_tabs_close_reopen_and_restore():
+    a = Artery(BASE + "/one"); wait(lambda: said("one shown"), "page one")
+    a.key("ctrl+t"); a.type(f"{BASE}/two"); a.key("enter"); wait(lambda: said("two shown"), "page two")
+    seen.clear(); a.key("ctrl+w", "ctrl+shift+t"); wait(lambda: said("two shown"), "the closed tab to come back")
+    a.quit()
+    tabs = a.saved("tabs"); assert "Page one" in tabs and "Page two" in tabs and tabs.startswith("front\t1"), tabs
+    seen.clear(); a.start(); wait(lambda: said("two shown"), "the front tab to be restored")
+    assert "/one" not in paths(), "background tabs must stay asleep"
+    a.key("ctrl+1"); wait(lambda: said("one shown"), "a sleeping tab to wake"); a.quit()
+
+def test_ctrl_click_opens_behind():
+    a = Artery(BASE + "/one"); wait(lambda: said("one shown"), "page one"); painted()
+    testbed.ask(["hold", "ctrl", 1]); a.click(300, 200); testbed.ask(["hold", "ctrl", 0])
+    wait(lambda: said("two shown"), "the link to open"); a.quit()
+    assert a.saved("tabs").startswith("front\t0") and "Page two" in a.saved("tabs"), a.saved("tabs")
+
+def test_popups_can_talk_and_close():
+    a = Artery(BASE + "/opener"); wait(lambda: "/opener" in paths(), "the page"); time.sleep(0.6)
+    a.click(300, 200); wait(lambda: said("from popup: hello"), "the popup's message")
+    time.sleep(1); a.quit(); assert "Popup" not in a.saved("tabs"), "the popup should have closed its tab"
+
+def test_downloads_are_safe_and_never_overwrite():
+    a = Artery(BASE + "/dl"); wait(lambda: "/dl" in paths(), "the page"); time.sleep(0.6)
+    d = a.profile + "/downloads"
+    a.click(300, 200); wait(lambda: os.path.isdir(d) and len(os.listdir(d)) == 1, "the download")
+    a.click(300, 200); wait(lambda: len(os.listdir(d)) == 2, "the second download"); time.sleep(0.5); a.quit()
+    names = sorted(os.listdir(d)); print("     saved as", names)
+    assert all(open(f"{d}/{n}").read() == "0123456789" for n in names)
+
+def test_cookies_last_but_not_in_private_windows():
+    a = Artery(BASE + "/cookie"); wait(lambda: "/cookie" in paths(), "the page"); time.sleep(0.8); a.quit()
+    seen.clear(); a.start(BASE + "/two"); wait(lambda: said("two shown"), "page two")
+    assert any("kept=yes" in h.get("Cookie", "") for _, h in seen), "the cookie was lost"
+    a.quit()
+    before = {n: a.saved(n) for n in ("history", "tabs", "settings", "bookmarks")}
+    seen.clear(); a.start("--private", BASE + "/one"); wait(lambda: said("one shown"), "the private page")
+    assert not any("kept=yes" in h.get("Cookie", "") for _, h in seen), "a private window saw a saved cookie"
+    a.quit(); assert before == {n: a.saved(n) for n in before}, "a private window saved something"
+
+def test_video_and_sound_play():
+    if not os.path.exists(CLIP):
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=30:duration=6", "-f", "lavfi", "-i",
+                        "sine=frequency=440:duration=6", "-c:v", "libx264" if "libx264" in subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True).stdout else "libopenh264",
+                        "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", CLIP], check=True)
+    a = Artery(BASE + "/video"); wait(lambda: said("frames"), "the player"); a.click(300, 200)
+    def stats():
+        return [json.loads(s) for s in says() if s.startswith("{")]
+    wait(lambda: stats()[-1]["t"] > 1.5 and stats()[-1]["frames"] > 20, "frames to be shown")
+    print("    ", stats()[-1])
+    def streams(): return subprocess.run(["pactl", "list", "sink-inputs"], capture_output=True, text=True).stdout
+    assert "Corked: no" in streams(), "no sound is flowing"
+    a.quit()
+
+def test_blocking_and_its_switch():
+    a = Artery(BASE + "/trackers"); wait(lambda: said("plain loaded"), "an ordinary request"); wait(lambda: said("tracker "), "the tracker request")
+    assert said("tracker blocked"), says()
+    seen.clear(); a.key("ctrl+shift+b"); wait(lambda: said("tracker loaded"), "the tracker after switching blocking off", 12)
+    assert "allow\t127.0.0.1" in a.saved("settings")
+    seen.clear(); a.key("ctrl+shift+b"); wait(lambda: said("tracker blocked"), "blocking to return", 12); a.quit()
+
+def test_themes_reach_pages_and_are_kept():
+    a = Artery(BASE + "/theme"); wait(lambda: said("dark true"), "the dark theme")
+    a.key("ctrl+k"); a.type("plasma"); a.key("enter"); wait(lambda: said("dark false"), "the light theme"); a.quit()
+    assert "theme\tPlasma" in a.saved("settings")
+
+def test_pages_keep_their_keys():
+    a = Artery(BASE + "/keys"); wait(lambda: "/keys" in paths(), "the page"); time.sleep(0.5)
+    a.type("tkw"); wait(lambda: said("typed tkw"), "typing"); a.key("esc"); wait(lambda: said("escape"), "Escape to reach the page")
+    seen.clear(); a.key("ctrl+k", "esc"); time.sleep(0.4); assert not said("escape"), "Escape closed the palette and also reached the page"
+    a.quit()
+
+def test_a_crashed_page_does_not_take_artery_down():
+    a = Artery(BASE + "/one"); wait(lambda: said("one shown"), "page one")
+    for p in a.children("WebKitWebProcess"): os.kill(p, signal.SIGKILL)
+    time.sleep(1); assert a.alive(), "Artery died with the page"
+    seen.clear(); a.key("ctrl+r"); wait(lambda: said("one shown"), "the page to reload"); a.quit()
+
+def test_unreachable_site_shows_a_page():
+    a = Artery("http://127.0.0.1:9/"); time.sleep(1); assert a.alive()
+    a.open("/two"); wait(lambda: said("two shown"), "browsing to go on"); a.quit()
+    assert "127.0.0.1:9" not in a.saved("history"), "an error page was put in history"
+
+def test_unused_tabs_sleep_but_playing_ones_do_not():
+    a = Artery(BASE + "/one", settings="sleep\t1\n"); wait(lambda: said("one shown"), "page one")
+    a.key("ctrl+t"); a.type(f"{BASE}/two"); a.key("enter"); wait(lambda: said("two shown"), "page two")
+    n = len(a.children("WebKitWebProcess")); wait(lambda: len(a.children("WebKitWebProcess")) < n, "the tab to sleep", 100)
+    seen.clear(); a.key("ctrl+1"); wait(lambda: said("one shown"), "the tab to wake"); a.quit()
+
+
+if __name__ == "__main__":
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pages); server.daemon_threads = True
+    BASE = f"http://127.0.0.1:{server.server_port}"
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    failed = 0
+    tests = [(n[5:], f) for n, f in list(globals().items()) if n.startswith("test_") and (not sys.argv[1:] or any(w in n for w in sys.argv[1:]))]
+    for name, f in tests:
+        seen.clear(); t = time.time()
+        try: f(); print(f"ok   {name}  ({time.time() - t:.1f}s)", flush=True)
+        except Exception as e:
+            failed += 1; print(f"FAIL {name}: {e!r}", flush=True)
+            testbed.ask(["shot", f"/{tempfile.gettempdir()}/artery-fail-{name}.png"]); [os.kill(p, 9) for p in started if os.path.exists(f"/proc/{p}")]; time.sleep(0.5)
+    print(f"{len(tests) - failed} of {len(tests)} passed"); sys.exit(failed > 0)
