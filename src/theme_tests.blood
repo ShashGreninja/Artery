@@ -1,0 +1,40 @@
+namespace artery.theme
+
+/// Relative luminance from WCAG 2.1.
+priv fn luminance(colour: str) -> f64 {
+    let c = channels(colour)
+    let sum: f64 = 0.0
+    let weights: [f64; 3] = [0.2126, 0.7152, 0.0722]
+    for i in 0..3u64 {
+        let v = c[i].to_f64() / 255.0
+        // Squaring and a half stands in for the 2.4 power curve; close enough to compare.
+        let linear = if v <= 0.03928 { v / 12.92 } else { let b = (v + 0.055) / 1.055; b * b * b.sqrt() }
+        sum += weights[i] * linear
+    }
+    sum
+}
+
+priv fn contrast(a: str, b: str) -> f64 {
+    let x = luminance(a)
+    let y = luminance(b)
+    if x > y { (x + 0.05) / (y + 0.05) } else { (y + 0.05) / (x + 0.05) }
+}
+
+test "text is readable in every theme" {
+    for t in all() {
+        for ground in [t.ground.clone(), t.raised.clone(), t.field.clone()] {
+            assert contrast(t.text, ground) >= 7.0
+            assert contrast(t.quiet, ground) >= 4.5
+        }
+        assert contrast(t.on_pulse, t.pulse) >= 4.5
+    }
+}
+
+test "themes are found by name" {
+    assert find("Plasma") == 2
+    assert find("no such theme") == 0
+}
+
+test "colours split into channels" {
+    assert channels("#ff0a10") == [255, 10, 16]
+}

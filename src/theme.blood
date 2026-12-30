@@ -1,0 +1,97 @@
+/// Artery's four looks, and the style sheet built from them.
+namespace artery.theme
+
+/// Colours are `#rrggbb`. `ground` lies behind everything, `raised` is the bar,
+/// `pulse` is the accent.
+pub struct Theme {
+    pub name: str
+    pub dark: bool
+    pub ground: str
+    pub raised: str
+    pub field: str
+    pub line: str
+    pub text: str
+    pub quiet: str
+    pub pulse: str
+    pub on_pulse: str
+}
+
+pub fn all() -> Vec<Theme> {
+    let themes: Vec<Theme> = [
+        Theme { name: "Arterial", dark: true, ground: "#16090b", raised: "#210d10", field: "#31151a", line: "#4a2027", text: "#f4e9e4", quiet: "#b9979a", pulse: "#e5273b", on_pulse: "#ffffff" },
+        Theme { name: "Venous", dark: true, ground: "#100a14", raised: "#1a1020", field: "#291a31", line: "#40294b", text: "#efe6ee", quiet: "#a994ae", pulse: "#a83258", on_pulse: "#ffffff" },
+        Theme { name: "Plasma", dark: false, ground: "#faf4e8", raised: "#f3e8d2", field: "#fffaf0", line: "#dcc9a4", text: "#2e1613", quiet: "#75584c", pulse: "#b3202f", on_pulse: "#ffffff" },
+        Theme { name: "Clot", dark: true, ground: "#080506", raised: "#0e090a", field: "#1a1113", line: "#2c1d20", text: "#ddd0cd", quiet: "#917c7c", pulse: "#8e1f2b", on_pulse: "#ffffff" },
+    ]
+    themes
+}
+
+/// The position of the theme called `name`; the first theme when there is none.
+pub fn find(name: str) -> u64 {
+    let themes = all()
+    for i in 0..themes.len() { if themes[i].name == name { return i } }
+    0
+}
+
+/// The red, green and blue parts of `#rrggbb`, each from 0 to 255.
+pub fn channels(colour: str) -> [u32; 3] {
+    let out: [u32; 3] = [0, 0, 0]
+    for i in 0..3u64 { out[i] = hex(colour.byte(1 + i * 2)) * 16 + hex(colour.byte(2 + i * 2)) }
+    out
+}
+
+priv fn hex(c: u8) -> u32 {
+    if c >= 'a' { (c - 'a').to_u32() + 10 } else { (c - '0').to_u32() }
+}
+
+pub fn css(t: Theme) -> str {
+    let s = "@define-color ground ${t.ground}; @define-color raised ${t.raised}; @define-color field ${t.field};"
+    s.push("@define-color line ${t.line}; @define-color text ${t.text}; @define-color quiet ${t.quiet};")
+    s.push("@define-color pulse ${t.pulse}; @define-color on_pulse ${t.on_pulse};")
+    s.push(RULES)
+    s
+}
+
+priv const RULES: str = """
+window { background: @ground; color: @text; }
+.bar { background: @raised; min-height: 40px; padding: 0 6px; border-bottom: 1px solid @line; box-shadow: none; }
+.bar button { background: none; border: none; box-shadow: none; color: @quiet; min-height: 28px; min-width: 28px; padding: 0 4px; border-radius: 6px; }
+.bar button:hover { background: @field; color: @text; }
+.bar button:focus-visible { outline: 2px solid @pulse; outline-offset: -2px; }
+.bar button:disabled { opacity: 0.35; }
+entry { background: @field; color: @text; border: 1px solid transparent; border-radius: 7px; min-height: 28px; box-shadow: none; outline: none; caret-color: @pulse; }
+entry:focus-within { border-color: @pulse; }
+entry > text > placeholder { color: @quiet; }
+entry > text > selection { background: @pulse; color: @on_pulse; }
+entry image { color: @quiet; }
+entry.unsafe image.left { color: @pulse; }
+.tab { border-radius: 7px; margin: 5px 1px; }
+.tab:hover { background: alpha(@field, 0.6); }
+.tab.active { background: @field; box-shadow: inset 0 -2px @pulse; }
+.tab.active .title { color: @text; }
+.tab.asleep .title { opacity: 0.55; }
+.tab .title { font-weight: normal; }
+.tab .close { min-width: 22px; padding: 0; opacity: 0.6; }
+.tab .close:hover { opacity: 1; }
+.tab .sound { min-width: 22px; padding: 0; color: @pulse; }
+.pulse { min-height: 2px; background: @pulse; }
+@keyframes beat { 0% { opacity: 1; } 18% { opacity: 0.35; } 32% { opacity: 1; } 46% { opacity: 0.35; } 100% { opacity: 1; } }
+.pulse.beating { animation: beat 1.1s ease-in-out infinite; }
+.start { background: @ground; }
+.wordmark { font-size: 44px; font-weight: 300; letter-spacing: 7px; color: @text; }
+.rule { min-height: 2px; min-width: 46px; background: @pulse; }
+.start entry { min-height: 44px; font-size: 16px; padding: 0 14px; border-radius: 10px; border-color: @line; }
+.start entry:focus-within { border-color: @pulse; }
+.hint { color: @quiet; font-size: 13px; }
+.panel { background: @raised; border: 1px solid @line; border-radius: 12px; padding: 6px; box-shadow: 0 10px 34px alpha(black, 0.45); }
+.panel list { background: none; }
+.panel row { background: none; border-radius: 7px; padding: 7px 10px; color: @text; }
+.panel row:hover { background: alpha(@field, 0.6); }
+.panel row:selected { background: @field; box-shadow: inset 3px 0 @pulse; }
+.panel row .detail { color: @quiet; font-size: 13px; }
+.panel entry { min-height: 36px; margin-bottom: 6px; }
+.find { padding: 5px; }
+.find button { background: none; border: none; box-shadow: none; color: @quiet; min-width: 28px; min-height: 28px; padding: 0; }
+.find .count { color: @quiet; font-size: 13px; padding: 0 8px; }
+.toast { padding: 9px 16px; color: @text; }
+"""
