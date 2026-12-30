@@ -11,7 +11,11 @@ pub struct Settings {
     pub theme: str
     /// Sites where blocking is off.
     pub allowed: Vec<str>
+    /// Minutes before an unused background tab goes to sleep; 0 keeps tabs awake.
+    pub sleep_after: u64
 }
+
+pub fn Settings.new() -> Settings { Settings { theme: "Arterial", allowed: [], sleep_after: 20 } }
 
 /// History keeps at most this many pages.
 pub const HISTORY_LIMIT: u64 = 5000
@@ -82,15 +86,16 @@ pub fn matching(pages: Vec<Page>, query: str, limit: u64) -> Vec<Page> {
 }
 
 pub fn encode_settings(s: Settings) -> str {
-    let out = "theme\t${clean(s.theme)}\n"
+    let out = "theme\t${clean(s.theme)}\nsleep\t${s.sleep_after}\n"
     for site in s.allowed { out.push("allow\t${clean(site)}\n") }
     out
 }
 
 pub fn decode_settings(text: str) -> Settings {
-    let s = Settings { theme: "Arterial", allowed: [] }
+    let s = Settings.new()
     for p in decode_pages(text) {
         if p.url == "theme" { s.theme = p.title.clone() }
+        if p.url == "sleep" { s.sleep_after = std.num.parse_u64(p.title) ?? s.sleep_after }
         if p.url == "allow" { s.allowed.push(p.title.clone()) }
     }
     s

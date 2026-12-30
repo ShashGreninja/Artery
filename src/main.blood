@@ -1,0 +1,105 @@
+/// Artery: a small, fast web browser. See the README for how the pieces fit together.
+namespace artery
+
+priv const APP_ID: std.ffi.CStr = c"local.artery.Browser"
+priv const VERSION: str = "0.1.0"
+
+priv const HELP: str = """
+Artery, a small and fast web browser
+
+Usage: artery [OPTIONS] [ADDRESS...]
+
+  --private        open a window that saves nothing
+  --profile DIR    keep all data in DIR, apart from the usual profile
+  --version        print the version
+  --help           print this help
+"""
+
+priv struct Options { private: bool, profile: str, urls: Vec<str>, bad: str }
+
+priv fn read_options(args: Vec<str>) -> Options {
+    let o = Options { private: false, profile: "", urls: [], bad: "" }
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if a == "--private" { o.private = true; continue }
+        if a == "--profile" && i < args.len() { o.profile = args[i].clone(); i += 1; continue }
+        if a.starts_with("-") { o.bad = move a; continue }
+        o.urls.push(artery.address.resolve(a))
+    }
+    o
+}
+
+priv fn folders(profile: str) -> Folders needs { std.sys.Env, GLib } {
+    let downloads = text_of(GLib.special_dir(2))
+    let home = std.sys.Env.var("HOME") ?? "/"
+    if downloads.is_empty() { downloads = "$home/Downloads" }
+    if !profile.is_empty() { return Folders { data: "$profile/data", cache: "$profile/cache", downloads } }
+    let data = std.sys.Env.var("XDG_DATA_HOME") ?? "$home/.local/share"
+    let cache = std.sys.Env.var("XDG_CACHE_HOME") ?? "$home/.cache"
+    Folders { data: "$data/artery", cache: "$cache/artery", downloads }
+}
+
+/// Hands `urls` to an Artery that is already running. Returns whether there was one.
+priv fn hand_over(app: u64, urls: Vec<str>) -> bool needs { GLib, std.mem.Arena } {
+    if GLib.application_register(app, 0, 0) == 0 || GLib.application_is_remote(app) == 0 { return false }
+    for u in urls { GLib.application_open(app, [GLib.file_for_uri(c(u))], 1, c"") }
+    if urls.is_empty() { GLib.application_activate(app) }
+    let _ = GLib.bus_flush(GLib.application_bus(app), 0, 0)
+    true
+}
+
+/// Waits for events and hands each one to the browser until it quits.
+priv fn main_loop(mut b: Browser) needs { Gtk, GLib, Web, Calls, Machine } {
+    while !b.quitting {
+        let _ = GLib.iterate(0, 1)
+        let m = std.hot.box_take<Mailbox>(b.mailbox)
+        let events = std.mem.replace(mut m.events, [])
+        std.hot.box_put<Mailbox>(b.mailbox, move m)
+        if events.is_empty() { continue }
+        provide { std.mem.Arena } { for e in move events { if !b.quitting { b.handle(move e) } } }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { Gtk, GLib, Web, Calls, std.sys.Host } {
+        let options = read_options(std.os.args())
+        if options.bad == "--version" { std.sys.Stdio.eprintln("artery $VERSION"); return 0 }
+        if options.bad == "--help" || options.bad == "-h" { std.sys.Stdio.eprintln(HELP); return 0 }
+        if !options.bad.is_empty() { std.sys.Stdio.eprintln("artery: unknown option ${options.bad}\nTry artery --help"); return 2 }
+
+        GLib.set_program_name(APP_ID)
+        // GTK's OpenGL renderer starts noticeably faster than its Vulkan one.
+        let _ = GLib.setenv(c"GSK_RENDERER", c"gl", 0)
+
+        let mailbox = std.hot.box_new<Mailbox>(Mailbox.new())
+        // 4: this app opens files; 32: do not look for a running copy.
+        let alone = options.private || !options.profile.is_empty()
+        let app = GLib.application_new(APP_ID, if alone { 36 } else { 4 })
+        let _ = GLib.connect(app, c"open", Calls.open().raw(), mailbox, 0, 0)
+        let _ = GLib.connect(app, c"activate", Calls.activate().raw(), mailbox, 0, 0)
+        let handed = provide { std.mem.Arena } { hand_over(app, options.urls) }
+        if handed { return 0 }
+
+        if Gtk.init_check() == 0 { std.sys.Stdio.eprintln("artery: no display to open a window on"); return 1 }
+        let dirs = folders(options.profile)
+        std.sys.Fs.make_dir_all(dirs.data) catch { e => { std.sys.Stdio.eprintln("artery: cannot use ${e.path}"); return 1 } }
+
+        let b = provide { std.mem.Arena } {
+            let w = Window.open(mailbox, options.private)
+            let b = Browser.new(mailbox, w, options.private, move dirs)
+            let restored = !options.private && b.restore_tabs()
+            if !restored { b.new_tab() }
+            Gtk.window_present(w.window)
+            for u in options.urls { b.handle(.OpenHere { url: u.clone() }) }
+            b
+        }
+        // Pages start loading only after the window is on screen.
+        let _ = GLib.idle(Calls.ready().raw(), mailbox)
+        let _ = GLib.timeout(30000, Calls.tick().raw(), mailbox)
+        main_loop(mut b)
+        provide { std.mem.Arena } { b.finish() }
+        0
+    }
+}

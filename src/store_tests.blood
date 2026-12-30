@@ -31,9 +31,10 @@ test "matching prefers sites that start with the query" {
 }
 
 test "settings survive saving and loading" {
-    let s = Settings { theme: "Clot", allowed: ["a.test", "b.test"] }
+    let s = Settings { theme: "Clot", allowed: ["a.test", "b.test"], sleep_after: 5 }
     assert decode_settings(encode_settings(s)) == s
-    assert decode_settings("") == Settings { theme: "Arterial", allowed: [] }
+    assert decode_settings("sleep\tsoon\n") == Settings.new()
+    assert decode_settings("") == Settings.new()
 }
 
 test "downloads never overwrite a file" {

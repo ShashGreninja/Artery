@@ -1,0 +1,878 @@
+/// The browser itself: its state, and what happens for each event.
+namespace artery
+
+/// Services for files, time and other programs.
+pub layer Machine = { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process }
+
+pub struct Tab {
+    id: u64
+    /// The live web view; 0 for a new or sleeping tab.
+    view: u64
+    /// Where a sleeping tab was, including its back and forward pages; 0 when there is none.
+    saved: u64
+    url: str
+    title: str
+    /// Set while the first page waits for the blocking rules to load.
+    waiting: bool
+    loading: bool
+    playing: bool
+    muted: bool
+    /// Showing one of Artery's own error pages.
+    broken: bool
+    /// The last address written to history.
+    recorded: str
+    /// When the tab was last in front, in seconds.
+    used: u64
+    button: TabButton
+}
+
+pub struct Download { handle: u64, path: str, shown: u64, done: bool }
+
+/// What choosing a line in the panel does.
+pub enum Choice {
+    Do { command: Command }
+    Go { url: str }
+    Switch { id: u64 }
+    OpenFile { path: str }
+}
+
+pub struct Item { name: str, detail: str, choice: Choice }
+
+@derive(Copy, Eq)
+pub enum PanelMode { Closed, Address, Palette }
+
+pub struct Folders { data: str, cache: str, downloads: str }
+
+pub struct Browser {
+    mailbox: u64
+    w: Window
+    private: bool
+    folders: Folders
+    settings: artery.store.Settings
+    theme: u64
+    tabs: Vec<Tab>
+    /// Position of the tab in front.
+    front: u64
+    next_id: u64
+    closed: Vec<artery.store.Page>
+    bookmarks: Vec<artery.store.Page>
+    /// Newest first; read from disk the first time it is needed.
+    history: Vec<artery.store.Page>
+    history_ready: bool
+    items: Vec<Item>
+    chosen: u64
+    panel: PanelMode
+    /// The address bar holds something the user typed.
+    typed: bool
+    find_open: bool
+    downloads: Vec<Download>
+    toasts: u64
+    tabs_changed: bool
+    quitting: bool
+    // WebKit objects, made when the first page opens.
+    session: u64
+    content: u64
+    view_settings: u64
+    filters: u64
+    filters_ready: bool
+    reload_when_ready: bool
+}
+
+pub fn Browser.new(mailbox: u64, w: Window, private: bool, move folders: Folders) -> Browser needs { Native, Machine } {
+    let settings = artery.store.decode_settings(artery.store.load("${folders.data}/settings"))
+    let bookmarks = artery.store.decode_pages(artery.store.load("${folders.data}/bookmarks"))
+    let theme = artery.theme.find(settings.theme)
+    w.use_theme(artery.theme.all()[theme])
+    Browser {
+        mailbox, w, private, folders, settings, theme, tabs: [], front: 0, next_id: 1, closed: [], bookmarks
+        history: [], history_ready: false, items: [], chosen: 0, panel: .Closed, typed: false, find_open: false
+        downloads: [], toasts: 0, tabs_changed: false, quitting: false
+        session: 0, content: 0, view_settings: 0, filters: 0, filters_ready: false, reload_when_ready: false
+    }
+}
+
+priv fn seconds() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000000 }
+
+// ---------------------------------------------------------------- tabs
+
+/// Adds a tab at position `at` without showing it.
+priv fn Browser.insert_tab(mut b: Browser, at: u64, url: str, title: str) needs { Native, Machine } {
+    let button = b.w.add_tab(b.mailbox)
+    let after = if at == 0 { 0 } else { b.tabs[at - 1].button.root }
+    Gtk.box_reorder_after(b.w.tabs, button.root, after)
+    let tab = Tab {
+        id: b.next_id, view: 0, saved: 0, url: url.clone(), title: title.clone(), waiting: false, loading: false
+        playing: false, muted: false, broken: false, recorded: "", used: seconds(), button
+    }
+    b.next_id += 1
+    b.tabs.insert(at, move tab) catch { std.NotFound { .. } => return }
+    if b.tabs.len() > 1 && at <= b.front { b.front += 1 }
+    b.tabs_changed = true
+    b.show_title(at)
+}
+
+/// A new tab in front, on the start page.
+pub fn Browser.new_tab(mut b: Browser) needs { Native, Machine } {
+    let at = b.tabs.len()
+    b.insert_tab(at, "", "")
+    b.show(at)
+}
+
+/// Restores the tabs of the last launch, asleep. Returns whether there were any.
+pub fn Browser.restore_tabs(mut b: Browser) -> bool needs { Native, Machine } {
+    let front: u64 = 0
+    for p in artery.store.decode_pages(artery.store.load("${b.folders.data}/tabs")) {
+        if p.url == "front" { front = std.num.parse_u64(p.title) ?? 0 }
+        if artery.address.is_web(p.url) { let at = b.tabs.len(); b.insert_tab(at, p.url, p.title) }
+    }
+    b.tabs_changed = false
+    if b.tabs.is_empty() { return false }
+    b.front = std.num.min(front, b.tabs.len() - 1)
+    true
+}
+
+priv fn Browser.save_tabs(mut b: Browser) needs { Machine } {
+    b.tabs_changed = false
+    if b.private { return }
+    let pages: Vec<artery.store.Page> = []
+    let front: u64 = 0
+    for i in 0..b.tabs.len() {
+        if !artery.address.is_web(b.tabs[i].url) { continue }
+        if i == b.front { front = pages.len() }
+        pages.push(artery.store.Page { url: b.tabs[i].url.clone(), title: b.tabs[i].title.clone() })
+    }
+    artery.store.save("${b.folders.data}/tabs", "front\t$front\n${artery.store.encode_pages(pages)}")
+}
+
+/// Brings the tab at `at` to the front, waking it if it sleeps.
+pub fn Browser.show(mut b: Browser, at: u64) needs { Native, Machine } {
+    if b.front < b.tabs.len() {
+        set_class(b.tabs[b.front].button.root, c"active", false)
+        b.tabs[b.front].used = seconds()
+    }
+    b.front = at
+    b.tabs[at].used = seconds()
+    b.tabs_changed = true
+    b.typed = false
+    b.close_panel()
+    b.close_find()
+    set_class(b.tabs[at].button.root, c"active", true)
+    if b.tabs[at].view == 0 && !b.tabs[at].url.is_empty() { b.wake(at) }
+    if b.tabs[at].view == 0 {
+        Gtk.stack_show(b.w.stack, b.w.start)
+        set_entry(b.mailbox, b.w.search, "")
+        let _ = Gtk.grab_focus(b.w.search)
+    } else {
+        Gtk.stack_show(b.w.stack, b.tabs[at].view)
+        let _ = Gtk.grab_focus(b.tabs[at].view)
+    }
+    b.refresh_bar()
+}
+
+pub fn Browser.close_tab(mut b: Browser, at: u64) needs { Native, Machine } {
+    if b.tabs.len() == 1 && b.tabs[at].view == 0 && b.tabs[at].url.is_empty() { b.quitting = true; return }
+    let tab = b.tabs.remove(at) catch { std.NotFound { .. } => return }
+    if artery.address.is_web(tab.url) { b.closed.push(artery.store.Page { url: tab.url.clone(), title: tab.title.clone() }) }
+    if tab.view != 0 { b.drop_view(tab.view) }
+    if tab.saved != 0 { Web.state_unref(tab.saved) }
+    Gtk.box_remove(b.w.tabs, tab.button.root)
+    b.tabs_changed = true
+    if b.tabs.is_empty() { b.front = 0; b.new_tab(); return }
+    if at < b.front { b.front -= 1; return }
+    if at == b.front {
+        let next = std.num.min(at, b.tabs.len() - 1)
+        b.front = next
+        b.show(next)
+    }
+}
+
+priv fn Browser.drop_view(b: Browser, view: u64) needs { Native } {
+    Gtk.stack_remove(b.w.stack, view)
+    GLib.unref(view)
+}
+
+priv fn Browser.move_tab(mut b: Browser, right: bool) needs { Native } {
+    let from = b.front
+    if right && from + 1 >= b.tabs.len() || !right && from == 0 { return }
+    let to = if right { from + 1 } else { from - 1 }
+    let tab = b.tabs.remove(from) catch { std.NotFound { .. } => return }
+    let root = tab.button.root
+    b.tabs.insert(to, move tab) catch { std.NotFound { .. } => return }
+    Gtk.box_reorder_after(b.w.tabs, root, if to == 0 { 0 } else { b.tabs[to - 1].button.root })
+    b.front = to
+    b.tabs_changed = true
+}
+
+priv fn Browser.tab_with_view(b: Browser, view: u64) -> Option<u64> {
+    for i in 0..b.tabs.len() { if b.tabs[i].view == view { return .Some(i) } }
+    .None
+}
+
+// ---------------------------------------------------------------- pages
+
+/// Starts WebKit. This waits for the first page, so an empty window opens faster.
+priv fn Browser.start_web(mut b: Browser) needs { Native } {
+    if b.session != 0 { return }
+    if b.private {
+        b.session = Web.session_new_private()
+    } else {
+        b.session = Web.session_new(c("${b.folders.data}/web"), c("${b.folders.cache}/web"))
+        Web.cookies_save_in(Web.session_cookies(b.session), c("${b.folders.data}/cookies.sqlite"), 1)
+    }
+    Web.session_block_tracking(b.session, 1)
+    let _ = GLib.connect(b.session, c"download-started", Calls.download().raw(), b.mailbox, 0, 0)
+    b.content = Web.content_new()
+    b.view_settings = Web.settings_new()
+    Web.settings_allow_inspector(b.view_settings, 1)
+    b.filters = Web.filters_new(c("${b.folders.cache}/blocking"))
+    b.load_filters()
+}
+
+priv fn Browser.load_filters(mut b: Browser) needs { Native } {
+    b.filters_ready = false
+    let id = artery.blocker.identifier(artery.blocker.rules(b.settings.allowed))
+    Web.filters_load(b.filters, c(id), 0, Calls.filter_loaded().raw(), b.mailbox)
+}
+
+/// Blocking rules are in place, or could not be made; either way, pages may load.
+priv fn Browser.use_filters(mut b: Browser, filter: u64) needs { Native, Machine } {
+    if filter != 0 { Web.content_add_filter(b.content, filter); Web.filter_unref(filter) } else { b.toast("Blocking could not start") }
+    b.filters_ready = true
+    for i in 0..b.tabs.len() { if b.tabs[i].waiting { b.begin(i) } }
+    if b.reload_when_ready { b.reload_when_ready = false; b.run(.Reload) }
+}
+
+/// Connects a view to the mailbox and puts it in the window.
+priv fn Browser.adopt(mut b: Browser, view: u64) needs { Native } {
+    let m = b.mailbox
+    for name in [c"notify::title", c"notify::uri", c"notify::estimated-load-progress", c"notify::is-playing-audio", c"notify::is-muted"] {
+        let _ = GLib.connect(view, name, Calls.view_changed().raw(), m, 0, 0)
+    }
+    let _ = GLib.connect(view, c"load-changed", Calls.load().raw(), m, 0, 0)
+    let _ = GLib.connect(view, c"load-failed", Calls.load_failed().raw(), m, 0, 0)
+    let _ = GLib.connect(view, c"load-failed-with-tls-errors", Calls.untrusted().raw(), m, 0, 0)
+    let _ = GLib.connect(view, c"web-process-terminated", Calls.crash().raw(), m, 0, 0)
+    let _ = GLib.connect(view, c"close", Calls.view_closed().raw(), m, 0, 0)
+    let _ = GLib.connect(view, c"create", Calls.create().raw(), m, 0, 0)
+    let _ = GLib.connect(view, c"decide-policy", Calls.policy().raw(), m, 0, 0)
+    let finder = Web.view_finder(view)
+    let _ = GLib.connect(finder, c"found-text", Calls.found().raw(), m, 0, 0)
+    let _ = GLib.connect(finder, c"failed-to-find-text", Calls.not_found().raw(), m, 0, 0)
+    b.paint_view(view)
+    let _ = Gtk.stack_add(b.w.stack, view)
+}
+
+/// Shows the theme's colour until a page paints, instead of a white flash.
+priv fn Browser.paint_view(b: Browser, view: u64) needs { Native } {
+    let rgb = artery.theme.channels(artery.theme.all()[b.theme].ground)
+    Web.view_set_background(view, Colour {
+        red: rgb[0].to_f32() / 255.0, green: rgb[1].to_f32() / 255.0, blue: rgb[2].to_f32() / 255.0, alpha: 1.0
+    })
+}
+
+/// Opens `url` in the tab at `at`.
+pub fn Browser.go(mut b: Browser, at: u64, url: str) needs { Native, Machine } {
+    b.tabs[at].url = url.clone()
+    b.tabs[at].title = ""
+    b.tabs[at].broken = false
+    if b.tabs[at].saved != 0 { Web.state_unref(b.tabs[at].saved); b.tabs[at].saved = 0 }
+    if b.tabs[at].view == 0 { b.wake(at) } else { b.begin(at) }
+    b.show_title(at)
+    if at == b.front {
+        b.typed = false
+        b.close_panel()
+        Gtk.stack_show(b.w.stack, b.tabs[at].view)
+        let _ = Gtk.grab_focus(b.tabs[at].view)
+        b.refresh_bar()
+    }
+}
+
+/// Gives a tab a live view and loads its page.
+priv fn Browser.wake(mut b: Browser, at: u64) needs { Native, Machine } {
+    b.start_web()
+    let view = GLib.ref_sink(new_view(0, b.session, b.content, b.view_settings))
+    b.adopt(view)
+    b.tabs[at].view = view
+    if b.tabs[at].muted { Web.view_set_muted(view, 1) }
+    set_class(b.tabs[at].button.root, c"asleep", false)
+    b.begin(at)
+}
+
+/// Loads the tab's address once the blocking rules are ready.
+priv fn Browser.begin(mut b: Browser, at: u64) needs { Native } {
+    b.tabs[at].loading = true
+    if !b.filters_ready { b.tabs[at].waiting = true; return }
+    b.tabs[at].waiting = false
+    let view = b.tabs[at].view
+    if b.tabs[at].saved != 0 {
+        Web.view_restore(view, b.tabs[at].saved)
+        Web.state_unref(b.tabs[at].saved)
+        b.tabs[at].saved = 0
+        let current = Web.history_current(Web.view_history(view))
+        if current != 0 { Web.view_go_to(view, current); return }
+    }
+    Web.view_load(view, c(b.tabs[at].url))
+}
+
+/// Frees a background tab's memory, remembering where it was.
+priv fn Browser.sleep(mut b: Browser, at: u64) needs { Native } {
+    let view = b.tabs[at].view
+    b.tabs[at].saved = Web.view_state(view)
+    b.tabs[at].view = 0
+    b.drop_view(view)
+    set_class(b.tabs[at].button.root, c"asleep", true)
+}
+
+priv fn Browser.sleep_unused(mut b: Browser) needs { Native, std.sys.Clock } {
+    if b.settings.sleep_after == 0 { return }
+    let now = seconds()
+    for i in 0..b.tabs.len() {
+        let t = b.tabs[i]
+        let idle = i != b.front && t.view != 0 && !t.playing && !t.loading && !t.broken
+        if idle && now - t.used >= b.settings.sleep_after * 60 { b.sleep(i) }
+    }
+}
+
+/// Shows one of Artery's own pages in place of `url`.
+priv fn Browser.explain(mut b: Browser, view: u64, url: str, html: str) needs { Native, Machine } {
+    if b.tab_with_view(view) is .Some(at) {
+        b.tabs[at].broken = true
+        b.tabs[at].url = url.clone()
+        Web.view_load_page(view, c(html), c(url), 0)
+        if at == b.front { b.refresh_bar() }
+    }
+}
+
+/// Copies what a view reports into its tab.
+priv fn Browser.view_changed(mut b: Browser, at: u64) needs { Native, Machine } {
+    let view = b.tabs[at].view
+    let url = text_of(Web.view_url(view))
+    if !url.is_empty() && url != "about:blank" && url != b.tabs[at].url { b.tabs[at].url = url; b.tabs_changed = true }
+    let title = text_of(Web.view_title(view))
+    let renamed = title != b.tabs[at].title && !title.is_empty()
+    if renamed { b.tabs[at].title = title; b.tabs_changed = true }
+    b.tabs[at].loading = b.tabs[at].waiting || Web.view_is_loading(view) != 0
+    b.tabs[at].playing = Web.view_is_playing(view) != 0
+    b.tabs[at].muted = Web.view_is_muted(view) != 0
+    if renamed || !b.tabs[at].loading { b.record(at) }
+    b.show_title(at)
+    if at == b.front { b.refresh_bar() }
+}
+
+priv fn Browser.record(mut b: Browser, at: u64) needs { Machine } {
+    let t = b.tabs[at]
+    if b.private || t.broken || t.title.is_empty() || t.url == t.recorded || !artery.address.is_web(t.url) { return }
+    let page = artery.store.Page { url: t.url.clone(), title: t.title.clone() }
+    b.tabs[at].recorded = page.url.clone()
+    artery.store.append("${b.folders.data}/history", artery.store.encode_page(page))
+    if b.history_ready {
+        b.history.retain { p => p.url != page.url }
+        b.history.insert(0, move page) catch { std.NotFound { .. } => return }
+    }
+}
+
+priv fn Browser.read_history(mut b: Browser) needs { Machine } {
+    if b.history_ready || b.private { return }
+    b.history_ready = true
+    let path = "${b.folders.data}/history"
+    let all = artery.store.decode_pages(artery.store.load(path))
+    b.history = artery.store.newest_first(all)
+    // Repeats pile up in the file; rewrite it now and then.
+    if all.len() > 2 * artery.store.HISTORY_LIMIT {
+        let kept: Vec<artery.store.Page> = []
+        let i = b.history.len()
+        while i > 0 { i -= 1; kept.push(b.history[i].clone()) }
+        artery.store.save(path, artery.store.encode_pages(kept))
+    }
+}
+
+// ---------------------------------------------------------------- the bar
+
+priv fn Browser.show_title(b: Browser, at: u64) needs { Native } {
+    let t = b.tabs[at]
+    let name = if !t.title.is_empty() { t.title.clone() } else if !t.url.is_empty() { artery.address.site(t.url) } else { "New tab" }
+    Gtk.label_set_text(t.button.title, c(name))
+    Gtk.set_tooltip(t.button.button, c(name))
+    Gtk.set_visible(t.button.sound, if t.playing || t.muted { 1 } else { 0 })
+    if t.muted { Gtk.button_set_icon(t.button.sound, c"audio-volume-muted-symbolic") } else { Gtk.button_set_icon(t.button.sound, c"audio-volume-high-symbolic") }
+    if at == b.front { Gtk.window_set_title(b.w.window, c("$name — Artery")) }
+}
+
+priv fn Browser.refresh_bar(b: Browser) needs { Native } {
+    let t = b.tabs[b.front]
+    Gtk.set_sensitive(b.w.back, if t.view != 0 && Web.view_can_go_back(t.view) != 0 { 1 } else { 0 })
+    Gtk.set_sensitive(b.w.reload, if t.view != 0 { 1 } else { 0 })
+    if t.loading {
+        Gtk.button_set_icon(b.w.reload, c"process-stop-symbolic")
+        Gtk.set_tooltip(b.w.reload, c"Stop (Esc)")
+    } else {
+        Gtk.button_set_icon(b.w.reload, c"view-refresh-symbolic")
+        Gtk.set_tooltip(b.w.reload, c"Reload (Ctrl+R)")
+    }
+    if !b.typed { set_entry(b.mailbox, b.w.address, t.url) }
+    let exposed = !t.broken && t.url.starts_with("http://")
+    if exposed {
+        Gtk.entry_set_icon(b.w.address, 0, .Some(c"channel-insecure-symbolic"))
+        Gtk.entry_set_icon_tooltip(b.w.address, 0, .Some(c"Not private: others on the network can read this page"))
+    } else if !t.broken && artery.address.is_secure(t.url) {
+        Gtk.entry_set_icon(b.w.address, 0, .Some(c"channel-secure-symbolic"))
+        Gtk.entry_set_icon_tooltip(b.w.address, 0, .Some(c"Private connection"))
+    } else {
+        Gtk.entry_set_icon(b.w.address, 0, .None)
+    }
+    set_class(b.w.address, c"unsafe", exposed)
+    Gtk.set_visible(b.w.pulse, if t.loading { 1 } else { 0 })
+    set_class(b.w.pulse, c"beating", t.loading)
+    if t.loading {
+        let done = if t.waiting { 0.08 } else { std.num.max(Web.view_progress(t.view), 0.08) }
+        Gtk.set_size(b.w.pulse, (Gtk.get_width(b.w.stack).to_f64() * done).to_i32(), 2)
+    }
+}
+
+/// A short message at the bottom of the window.
+pub fn Browser.toast(mut b: Browser, text: str) needs { Native } {
+    Gtk.label_set_text(b.w.toast, c(text))
+    Gtk.set_visible(b.w.toast, 1)
+    b.toasts += 1
+    let _ = GLib.timeout(2800, Calls.toast_over().raw(), b.mailbox)
+}
+
+// ---------------------------------------------------------------- the panel
+
+priv fn Browser.tell_callbacks(b: Browser) {
+    let open = b.panel != .Closed
+    let wanted = open || b.find_open || b.typed
+    std.hot.with_box_mut<Mailbox, ()>(b.mailbox) { mut m => m.panel_open = open; m.escape_wanted = wanted }
+}
+
+pub fn Browser.close_panel(mut b: Browser) needs { Native } {
+    if b.panel != .Closed { b.panel = .Closed; Gtk.set_visible(b.w.panel, 0) }
+    b.tell_callbacks()
+}
+
+/// Fills the panel with matches for `query` and opens it.
+priv fn Browser.suggest(mut b: Browser, mode: PanelMode, query: str) needs { Native, Machine } {
+    let palette = mode == .Palette
+    let q = std.text.ascii_lower_str(query.trim())
+    b.items = []
+    if palette { b.suggest_commands(q) } else {
+        let url = artery.address.resolve(query)
+        let search = url.starts_with("https://www.google.com/search?q=")
+        b.items.push(Item { name: query.trim().clone(), detail: if search { "Search Google" } else { "Open" }, choice: .Go { url: move url } })
+    }
+    let shown: u64 = 0
+    for t in b.tabs {
+        let hit = std.text.ascii_lower_str(t.title).contains(q) || std.text.ascii_lower_str(t.url).contains(q)
+        if !q.is_empty() && hit && t.id != b.tabs[b.front].id && !t.url.is_empty() && shown < 3 {
+            shown += 1
+            b.items.push(Item { name: t.title.clone(), detail: "Switch to tab", choice: .Switch { id: t.id } })
+        }
+    }
+    let marks = if palette && q.is_empty() { b.bookmarks.clone() } else { artery.store.matching(b.bookmarks, q, 4) }
+    for p in marks { b.items.push(Item { name: p.title.clone(), detail: "Bookmark", choice: .Go { url: p.url.clone() } }) }
+    b.read_history()
+    for p in artery.store.matching(b.history, q, 6) {
+        let known = false
+        for m in marks { if m.url == p.url { known = true } }
+        if !known { b.items.push(Item { name: p.title.clone(), detail: artery.address.site(p.url), choice: .Go { url: p.url.clone() } }) }
+    }
+    Gtk.list_clear(b.w.panel_list)
+    for item in b.items { b.w.add_row(item.name, item.detail) }
+    b.panel = mode
+    b.w.place_panel(palette)
+    b.chosen = 0
+    b.w.select_row(0)
+    b.tell_callbacks()
+}
+
+priv fn Browser.suggest_commands(mut b: Browser, q: str) {
+    for info in commands() {
+        if std.text.ascii_lower_str(info.name).contains(q) {
+            b.items.push(Item { name: info.name.clone(), detail: info.keys.clone(), choice: .Do { command: info.command } })
+        }
+    }
+    let themes = artery.theme.all()
+    for i in 0..themes.len() {
+        let name = "Theme: ${themes[i].name}"
+        if std.text.ascii_lower_str(name).contains(q) {
+            b.items.push(Item { name: move name, detail: if i == b.theme { "In use" } else { "" }, choice: .Do { command: .UseTheme { index: i } } })
+        }
+    }
+    for d in b.downloads {
+        let name = "Open ${file_name(d.path)}"
+        if d.done && std.text.ascii_lower_str(name).contains(q) {
+            b.items.push(Item { name: move name, detail: "Downloaded", choice: .OpenFile { path: d.path.clone() } })
+        }
+    }
+}
+
+priv fn Browser.choose(mut b: Browser, index: u64) needs { Native, Machine } {
+    if index >= b.items.len() { return }
+    let choice = b.items[index].choice.clone()
+    b.typed = false
+    b.close_panel()
+    match move choice {
+        .Do { command } => b.run(command)
+        .Go { url } => { let at = b.front; b.go(at, url) }
+        .Switch { id } => { for i in 0..b.tabs.len() { if b.tabs[i].id == id { b.show(i); break } } }
+        .OpenFile { path } => b.open_outside("file://${encode_path(path)}")
+    }
+    // Commands leave the keyboard with the page again.
+    if b.panel == .Closed && !b.find_open && b.tabs[b.front].view != 0 && !b.typed { let _ = Gtk.grab_focus(b.tabs[b.front].view) }
+}
+
+priv fn encode_path(path: str) -> str {
+    let out = ""
+    for part in path.split("/") {
+        if part.is_empty() { continue }
+        out.push("/")
+        std.url.encode_component(mut out, part)
+    }
+    out
+}
+
+priv fn file_name(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+priv fn Browser.open_outside(mut b: Browser, url: str) needs { Native } {
+    if GLib.open_with_default(c(url), 0, 0) == 0 { b.toast("No app is set up to open this") }
+}
+
+// ---------------------------------------------------------------- find
+
+priv fn Browser.close_find(mut b: Browser) needs { Native } {
+    if !b.find_open { return }
+    b.find_open = false
+    Gtk.set_visible(b.w.find, 0)
+    let view = b.tabs[b.front].view
+    if view != 0 { Web.find_done(Web.view_finder(view)); let _ = Gtk.grab_focus(view) }
+    b.tell_callbacks()
+}
+
+priv fn Browser.find_text(mut b: Browser) needs { Native } {
+    let view = b.tabs[b.front].view
+    if view == 0 { return }
+    let text = entry_text(b.w.find_entry)
+    if text.is_empty() { Web.find_done(Web.view_finder(view)); Gtk.label_set_text(b.w.find_count, c""); return }
+    // Ignore case and wrap around.
+    Web.find(Web.view_finder(view), c(text), 17, 1000)
+}
+
+// ---------------------------------------------------------------- commands
+
+pub fn Browser.run(mut b: Browser, command: Command) needs { Native, Machine } {
+    let at = b.front
+    let view = b.tabs[at].view
+    match command {
+        .NewTab => b.new_tab()
+        .CloseTab => b.close_tab(at)
+        .ReopenTab => {
+            let page = b.closed.pop() catch { std.NotFound { .. } => { b.toast("No closed tabs"); return } }
+            let end = b.tabs.len()
+            b.insert_tab(end, page.url, page.title)
+            b.show(end)
+        }
+        .NextTab => { let n = (at + 1) % b.tabs.len(); if n != at { b.show(n) } }
+        .PreviousTab => { let n = (at + b.tabs.len() - 1) % b.tabs.len(); if n != at { b.show(n) } }
+        .GoToTab { index } => {
+            // Ctrl+9 is always the last tab.
+            let n = if index == 8 { b.tabs.len() - 1 } else { index }
+            if n < b.tabs.len() && n != at { b.show(n) }
+        }
+        .MoveTabLeft => b.move_tab(false)
+        .MoveTabRight => b.move_tab(true)
+        .FocusAddress => {
+            // The bar is hidden in full screen, so the palette steps in.
+            if Gtk.window_is_fullscreen(b.w.window) != 0 { b.run(.OpenPalette); return }
+            b.close_find()
+            let _ = Gtk.grab_focus(b.w.address)
+            Gtk.editable_select(b.w.address, 0, -1)
+        }
+        .OpenPalette => {
+            if b.panel == .Palette { b.close_panel(); return }
+            b.close_find()
+            set_entry(b.mailbox, b.w.panel_entry, "")
+            b.suggest(.Palette, "")
+            let _ = Gtk.grab_focus(b.w.panel_entry)
+        }
+        .Find => {
+            if view == 0 { return }
+            b.close_panel()
+            b.find_open = true
+            b.tell_callbacks()
+            Gtk.set_visible(b.w.find, 1)
+            let _ = Gtk.grab_focus(b.w.find_entry)
+            Gtk.editable_select(b.w.find_entry, 0, -1)
+            b.find_text()
+        }
+        .Back => if view != 0 { Web.view_back(view) }
+        .Forward => if view != 0 { Web.view_forward(view) }
+        .Reload => if view != 0 { b.tabs[at].broken = false; Web.view_reload(view) }
+        .ReloadFresh => if view != 0 { b.tabs[at].broken = false; Web.view_reload_fresh(view) }
+        .Stop => if view != 0 { Web.view_stop(view) }
+        .Bookmark => b.bookmark()
+        .ToggleMute => if view != 0 {
+            Web.view_set_muted(view, if b.tabs[at].muted { 0 } else { 1 })
+            b.view_changed(at)
+        }
+        .PictureInPicture => if view != 0 {
+            let script = "(()=>{const v=[...document.querySelectorAll('video')].sort((a,b)=>b.clientWidth-a.clientWidth)[0];if(!v)return;document.pictureInPictureElement?document.exitPictureInPicture():v.requestPictureInPicture()})()"
+            Web.view_run(view, c(script), -1, 0, 0, 0, 0, 0)
+        }
+        .ToggleBlocking => b.toggle_blocking()
+        .ZoomIn => b.zoom(1.1)
+        .ZoomOut => b.zoom(1.0 / 1.1)
+        .ZoomReset => b.zoom(0.0)
+        .Fullscreen => {
+            if Gtk.window_is_fullscreen(b.w.window) != 0 { Gtk.window_unfullscreen(b.w.window) } else { Gtk.window_fullscreen(b.w.window) }
+        }
+        .PrivateWindow => b.open_private()
+        .Quit => b.quitting = true
+        .UseTheme { index } => {
+            let themes = artery.theme.all()
+            if index >= themes.len() { return }
+            b.theme = index
+            b.settings.theme = themes[index].name.clone()
+            b.w.use_theme(themes[index])
+            for t in b.tabs { if t.view != 0 { b.paint_view(t.view) } }
+            b.save_settings()
+        }
+    }
+}
+
+priv fn Browser.save_settings(b: Browser) needs { Machine } {
+    if !b.private { artery.store.save("${b.folders.data}/settings", artery.store.encode_settings(b.settings)) }
+}
+
+/// Multiplies the zoom by `step`; 0 resets it.
+priv fn Browser.zoom(mut b: Browser, step: f64) needs { Native } {
+    let view = b.tabs[b.front].view
+    if view == 0 { return }
+    let level = if step == 0.0 { 1.0 } else { std.num.min(std.num.max(Web.view_zoom(view) * step, 0.3), 4.0) }
+    Web.view_set_zoom(view, level)
+    b.toast("Zoom ${(level * 100.0 + 0.5).to_u64()}%")
+}
+
+priv fn Browser.bookmark(mut b: Browser) needs { Native, Machine } {
+    let t = b.tabs[b.front]
+    if !artery.address.is_web(t.url) { return }
+    let page = artery.store.Page { url: t.url.clone(), title: if t.title.is_empty() { t.url.clone() } else { t.title.clone() } }
+    let before = b.bookmarks.len()
+    b.bookmarks.retain { p => p.url != page.url }
+    let removed = b.bookmarks.len() < before
+    if !removed { b.bookmarks.push(move page) }
+    artery.store.save("${b.folders.data}/bookmarks", artery.store.encode_pages(b.bookmarks))
+    b.toast(if removed { "Bookmark removed" } else { "Bookmarked" })
+}
+
+priv fn Browser.toggle_blocking(mut b: Browser) needs { Native, Machine } {
+    let url = b.tabs[b.front].url.clone()
+    if !artery.address.is_web(url) { return }
+    let site = artery.address.site(url)
+    let allowed = false
+    for s in b.settings.allowed { if s == site { allowed = true } }
+    if allowed {
+        b.settings.allowed.retain { s => s != site }
+        b.toast("Blocking is on for $site")
+    } else if !artery.blocker.covers(site, b.settings.allowed) {
+        b.toast("Artery never blocks on $site")
+        return
+    } else {
+        b.toast("Blocking is off for $site")
+        b.settings.allowed.push(move site)
+    }
+    b.save_settings()
+    Web.content_clear_filters(b.content)
+    b.reload_when_ready = true
+    b.load_filters()
+}
+
+/// Private windows are separate processes, so nothing can leak between the two.
+priv fn Browser.open_private(mut b: Browser) needs { Native, Machine } {
+    try {
+        let cmd = std.sys.command(std.sys.Process.self_path()?)
+        cmd.args.push("--private")
+        let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true, detached: true }
+        let child = std.sys.spawn_io(cmd, options)?
+        match move child.detach() {
+            .Ok(_) => ()
+            .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; child.abort() }
+        }
+    } catch { std.sys.IoError { .. } => b.toast("The private window could not open") }
+}
+
+// ---------------------------------------------------------------- downloads
+
+priv fn Browser.download_at(b: Browser, handle: u64) -> Option<u64> {
+    for i in 0..b.downloads.len() { if b.downloads[i].handle == handle { return .Some(i) } }
+    .None
+}
+
+priv fn Browser.name_download(mut b: Browser, handle: u64, name: str) needs { Native, Machine } {
+    std.sys.Fs.make_dir_all(b.folders.downloads) catch { _ => { b.toast("The Downloads folder is missing"); Web.download_cancel(handle); return } }
+    let path = artery.store.free_name(b.folders.downloads, name)
+    Web.download_set_destination(handle, c(path))
+    b.toast("Downloading ${file_name(path)}")
+    b.downloads.push(Download { handle, path: move path, shown: 0, done: false })
+}
+
+priv fn Browser.end_download(mut b: Browser, handle: u64, failed: bool) needs { Native } {
+    let i = match b.download_at(handle) { .Some(i) => i, .None => return }
+    // WebKit reports a failed download as finished too.
+    if b.downloads[i].done { return }
+    let name = file_name(b.downloads[i].path)
+    if failed { b.downloads.retain { d => d.handle != handle } } else { b.downloads[i].done = true; b.downloads[i].handle = 0 }
+    b.toast(if failed { "$name could not be downloaded" } else { "Saved $name to Downloads" })
+    GLib.unref(handle)
+}
+
+// ---------------------------------------------------------------- events
+
+pub fn Browser.handle(mut b: Browser, move event: Event) needs { Native, Machine } {
+    match move event {
+        .Run { command } => b.run(command)
+        .Pressed { widget } => b.pressed(widget)
+        .MiddleClicked { widget } => { for i in 0..b.tabs.len() { if b.tabs[i].button.root == widget { b.close_tab(i); break } } }
+        .Edited { entry } => b.edited(entry)
+        .RowChosen { row, .. } => if row >= 0 { b.choose(row.to_u64()) }
+        .PanelMove { down } => {
+            let n = b.items.len()
+            if n > 0 { b.chosen = if down { (b.chosen + 1) % n } else { (b.chosen + n - 1) % n }; b.w.select_row(b.chosen) }
+        }
+        .Escape => b.escape()
+        .FocusMoved => b.focus_moved()
+        .ViewChanged { view } | .Loaded { view, .. } => if b.tab_with_view(view) is .Some(at) { b.view_changed(at) }
+        .LoadFailed { view, url, reason } => { let html = artery.pages.failed(artery.theme.all()[b.theme], url, reason); b.explain(view, url, html) }
+        .Untrusted { view, url } => { let html = artery.pages.untrusted(artery.theme.all()[b.theme], url); b.explain(view, url, html) }
+        .Crashed { view } => if b.tab_with_view(view) is .Some(at) {
+            let url = b.tabs[at].url.clone()
+            let html = artery.pages.crashed(artery.theme.all()[b.theme], url)
+            b.explain(view, url, html)
+        }
+        .ViewClosed { view } => if b.tab_with_view(view) is .Some(at) { b.close_tab(at) }
+        .Popup { view, opener } => {
+            let at = match b.tab_with_view(opener) { .Some(i) => i + 1, .None => b.tabs.len() }
+            b.adopt(view)
+            b.insert_tab(at, "", "")
+            b.tabs[at].view = view
+            b.show(at)
+        }
+        .OpenBehind { url } => {
+            let at = b.front + 1
+            b.insert_tab(at, url, "")
+            b.wake(at)
+        }
+        .OpenOutside { url } => b.open_outside(url)
+        .OpenHere { url } => {
+            if !url.is_empty() {
+                if !b.tabs[b.front].url.is_empty() { b.new_tab() }
+                let at = b.front
+                b.go(at, url)
+            }
+            Gtk.window_present(b.w.window)
+        }
+        .FilterLoaded { store, result } => {
+            let filter = Web.filters_load_finish(store, result, 0)
+            GLib.unref(result)
+            if filter != 0 { b.use_filters(filter) } else {
+                // First run, or the list changed: compile the rules and keep them for next time.
+                let rules = artery.blocker.rules(b.settings.allowed)
+                let source = GLib.bytes_new(rules)
+                Web.filters_save(store, c(artery.blocker.identifier(rules)), source, 0, Calls.filter_saved().raw(), b.mailbox)
+                GLib.bytes_unref(source)
+            }
+        }
+        .FilterSaved { store, result } => {
+            let error: u64 = 0
+            let filter = Web.filters_save_finish(store, result, mut error)
+            GLib.unref(result)
+            if error != 0 { GLib.error_free(error) }
+            b.use_filters(filter)
+        }
+        .DownloadNamed { download, name } => b.name_download(download, name)
+        .DownloadMoved { download } => if b.download_at(download) is .Some(i) {
+            // Every tenth is enough to follow.
+            let tenth = (Web.download_progress(download) * 10.0).to_u64()
+            if tenth > b.downloads[i].shown && tenth < 10 {
+                b.downloads[i].shown = tenth
+                b.toast("Downloading ${file_name(b.downloads[i].path)}, ${tenth * 10}%")
+            }
+        }
+        .DownloadDone { download } => b.end_download(download, false)
+        .DownloadFailed { download } => b.end_download(download, true)
+        .Found { count } => if b.find_open {
+            Gtk.label_set_text(b.w.find_count, c(if count == 0 { "No matches" } else if count == 1 { "1 match" } else { "$count matches" }))
+        }
+        .Ready => { let at = b.front; b.show(at) }
+        .Tick => { b.sleep_unused(); if b.tabs_changed { b.save_tabs() } }
+        .ToastOver => { b.toasts -= 1; if b.toasts == 0 { Gtk.set_visible(b.w.toast, 0) } }
+    }
+}
+
+priv fn Browser.pressed(mut b: Browser, widget: u64) needs { Native, Machine } {
+    let w = b.w
+    if widget == w.back { b.run(.Back); return }
+    if widget == w.reload { if b.tabs[b.front].loading { b.run(.Stop) } else { b.run(.Reload) }; return }
+    if widget == w.new_tab { b.run(.NewTab); return }
+    if widget == w.find_close { b.close_find(); return }
+    if widget == w.find_up || widget == w.find_down || widget == w.find_entry {
+        let view = b.tabs[b.front].view
+        if view == 0 { return }
+        if widget == w.find_up { Web.find_previous(Web.view_finder(view)) } else { Web.find_next(Web.view_finder(view)) }
+        return
+    }
+    if widget == w.panel_entry { let i = b.chosen; b.choose(i); return }
+    if widget == w.address && b.panel == .Address { let i = b.chosen; b.choose(i); return }
+    if widget == w.address || widget == w.search {
+        let text = entry_text(widget)
+        if text.trim().is_empty() { return }
+        let at = b.front
+        b.go(at, artery.address.resolve(text))
+        return
+    }
+    for i in 0..b.tabs.len() {
+        let t = b.tabs[i].button
+        if widget == t.close { b.close_tab(i); return }
+        if widget == t.button { if i != b.front { b.show(i) }; return }
+        if widget == t.sound {
+            Web.view_set_muted(b.tabs[i].view, if b.tabs[i].muted { 0 } else { 1 })
+            b.view_changed(i)
+            return
+        }
+    }
+}
+
+priv fn Browser.edited(mut b: Browser, entry: u64) needs { Native, Machine } {
+    if entry == b.w.find_entry { b.find_text(); return }
+    let text = entry_text(entry)
+    if entry == b.w.panel_entry { b.suggest(.Palette, text); return }
+    if entry != b.w.address { return }
+    b.typed = true
+    if text.trim().is_empty() { b.close_panel() } else { b.suggest(.Address, text) }
+}
+
+priv fn Browser.escape(mut b: Browser) needs { Native, Machine } {
+    if b.find_open { b.close_find(); return }
+    if b.panel != .Closed || b.typed {
+        b.typed = false
+        b.close_panel()
+        b.refresh_bar()
+        let view = b.tabs[b.front].view
+        let _ = Gtk.grab_focus(if view != 0 { view } else { b.w.search })
+        return
+    }
+    if b.tabs[b.front].loading { b.run(.Stop) }
+}
+
+/// Clicking the address bar selects it; clicking away closes the panel.
+priv fn Browser.focus_moved(mut b: Browser) needs { Native } {
+    let focus = Gtk.window_get_focus(b.w.window)
+    if focus == 0 { return }
+    let in_address = Gtk.is_ancestor(focus, b.w.address) != 0
+    if in_address && !b.typed { Gtk.editable_select(b.w.address, 0, -1) }
+    if b.panel != .Closed && !in_address && Gtk.is_ancestor(focus, b.w.panel) == 0 { b.typed = false; b.close_panel() }
+}
+
+pub fn Browser.finish(mut b: Browser) needs { Native, Machine } { b.save_tabs() }
