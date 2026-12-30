@@ -4,6 +4,7 @@
   tools/testbed.py serve &
   bench/bench.py start  [RUNS]   launch to first pixels, empty window
   bench/bench.py page   [RUNS]   launch to a local page fully loaded
+  bench/bench.py idle   [RUNS]   the same, after a spare graphics chip has powered down
   bench/bench.py browse [RUNS]   time per page over a chain of local pages
   bench/bench.py script [RUNS]   a small JavaScript and layout workload
   bench/bench.py memory [RUNS]   memory of all processes: empty window, then five tabs
@@ -11,6 +12,9 @@
 
 Every browser gets its own fresh profile, prepared by one unmeasured launch. Runs are
 interleaved, so drift hits everyone alike. Files are already in the disk cache.
+Laptops with two graphics chips power the spare one down when idle, and waking it takes
+over a second, so it is held awake except in "idle".
+Never run two of these at once.
 Results go to bench/results/NAME.json.
 """
 import glob, http.server, json, os, re, shutil, signal, statistics, subprocess, sys, tempfile, threading, time, urllib.parse
@@ -21,6 +25,28 @@ DISPLAY = os.path.basename(os.environ.get("ARTERY_TESTBED", "artery-testbed"))
 SERVO = next(iter(glob.glob(HERE + "/rivals/servo/**/servoshell", recursive=True) + glob.glob(HERE + "/rivals/servo/**/servo", recursive=True)), None)
 SERVO = SERVO if SERVO and os.path.isfile(SERVO) else None
 
+# Without these Firefox opens a privacy notice tab, or offers safe mode after being stopped.
+FIREFOX = """user_pref("datareporting.policy.dataSubmissionEnabled", false);
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("toolkit.startup.max_resumed_crashes", -1);
+user_pref("browser.sessionstore.resume_from_crash", false);
+"""
+
+def spare_chip():
+    """Power state file and device of a graphics chip that can sleep, if there is one."""
+    for card in sorted(glob.glob("/sys/class/drm/renderD*")):
+        d = os.path.realpath(card + "/device")
+        try: boot, state = open(d + "/boot_vga").read().strip(), open(d + "/power/runtime_status").read().strip()
+        except OSError: continue
+        if boot == "0" and state != "unsupported": return d + "/power/runtime_status", "/dev/dri/" + os.path.basename(card)
+
+def wait_for_sleep():
+    end = time.time() + 45
+    while open(SPARE[0]).read().strip() != "suspended":
+        if time.time() > end: raise SystemExit("the spare graphics chip did not power down")
+        time.sleep(0.2)
+
 def commands():
     p = lambda n: os.path.join(WORK, n)
     all = {
@@ -30,6 +56,7 @@ def commands():
         "firefox": lambda urls: ["/usr/lib64/firefox/firefox", "--no-remote", "--profile", p("firefox"), *(urls or ["about:blank"])],
     }
     if SERVO: all["servo"] = lambda urls: [SERVO, "--config-dir", p("servo"), *(urls or ["about:blank"])]
+    os.makedirs(p("firefox"), exist_ok=True); open(p("firefox/user.js"), "w").write(FIREFOX)
     only = os.environ.get("ONLY")
     return {k: v for k, v in all.items() if not only or k in only.split(",")}
 
@@ -117,6 +144,7 @@ class Pages(http.server.BaseHTTPRequestHandler):
             if n == 0: go = "fetch('/report?begin').then(()=>{" + go + "})"
             body = f"<!doctype html><title>{n}</title>{STYLE}<div class=g>{CELLS}</div><script>onload=()=>requestAnimationFrame(()=>setTimeout(()=>{{{go}}}))</script>"
         elif u.path == "/script": body = WORKLOAD
+        elif u.path == "/tab": body = f"<!doctype html><title>tab</title>{STYLE}<div class=g>{CELLS}</div><script>onload=()=>fetch('/report?tab{u.query}')</script>"
         else: body = ""
         data = body.encode()
         try:
@@ -131,6 +159,9 @@ def page_ms(make):
     Pages.marks.clear(); t = time.perf_counter(); p = launch(make([BASE + "/heavy"]))
     r = reports(1, 20); stop(p)
     return (r[0][0] - t) * 1000 if r else None
+
+def idle_ms(make):
+    wait_for_sleep(); return page_ms(make)
 
 def browse_ms(make):
     Pages.marks.clear(); p = launch(make([BASE + "/chain?0"])); r = reports(2, 25); stop(p)
@@ -149,7 +180,14 @@ def pss(pid):
 
 def memory_mb(make):
     p = launch(make([])); time.sleep(5); empty = pss(p.pid); stop(p)
-    p = launch(make([f"{BASE}/heavy?{i}" for i in range(5)])); time.sleep(8); five = pss(p.pid); stop(p)
+    if make([])[0] == SERVO: return [empty, None]      # takes a single address
+    Pages.marks.clear(); p = launch(make([f"{BASE}/tab?{i}" for i in range(5)]))
+    if "artery" in make([])[0]:                        # loads a tab when it is first looked at
+        time.sleep(1.5)
+        for i in range(1, 6): subprocess.run([sys.executable, HERE + "/../tools/testbed.py", "key", f"ctrl+{i}"]); time.sleep(0.6)
+    done = reports(5, 15); time.sleep(5); five = pss(p.pid); stop(p)
+    loaded = {q for _, q in done or Pages.marks}
+    if len(loaded) != 5: print("only loaded", sorted(loaded), make([])[0]); five = None
     return [empty, five]
 
 # ---- reporting
@@ -165,7 +203,7 @@ def measure(name, fn, runs, parts=None):
     out = {}
     for b, vs in got.items():
         for i, part in enumerate(parts or [""]):
-            xs = [v[i] if parts else v for v in vs]
+            xs = [x for x in (v[i] if parts else v for v in vs) if x is not None]
             key = f"{b} {part}".strip()
             if not xs: print(f"{key:24} did not run"); out[key] = None; continue
             out[key] = {"median": statistics.median(xs), "min": min(xs), "max": max(xs), "runs": xs}
@@ -181,9 +219,13 @@ if __name__ == "__main__":
     runs = int(sys.argv[2]) if len(sys.argv) > 2 else 5
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pages); server.daemon_threads = True
     BASE = f"http://127.0.0.1:{server.server_port}"; threading.Thread(target=server.serve_forever, daemon=True).start()
+    SPARE = spare_chip()
+    awake = os.open(SPARE[1], os.O_RDWR) if SPARE and what != "idle" else None
     try:
+        if what == "idle" and not SPARE: sys.exit("no spare graphics chip here")
         if what == "start": measure("start", lambda m: first_pixels(m([])), runs)
         elif what == "page": measure("page", page_ms, runs)
+        elif what == "idle": measure("idle", idle_ms, runs)
         elif what == "browse": measure("browse", browse_ms, runs)
         elif what == "script": measure("script", script_ms, runs, ["compute", "layout"])
         elif what == "memory": measure("memory", memory_mb, runs, ["empty", "five tabs"])
