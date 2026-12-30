@@ -56,6 +56,7 @@ PAGES = {
     "/video": f"<title>Video</title>{SAY}<body style='margin:0'><video id=v src='/clip.mp4' loop style='width:640px;height:360px' onclick='v.play()'></video><script>setInterval(()=>{{const q=v.getVideoPlaybackQuality();say(JSON.stringify({{t:v.currentTime,frames:q.totalVideoFrames,muted:v.muted}}))}},700)</script>",
     "/trackers": f"<title>Trackers</title>{SAY}<script>const go=(n,u)=>fetch(u,{{mode:'no-cors',cache:'no-store'}}).then(()=>say(n+' loaded'),()=>say(n+' blocked'));go('tracker','https://www.google-analytics.com/analytics.js');go('plain','https://www.wikipedia.org/robots.txt')</script>",
     "/theme": f"<title>Theme</title>{SAY}<script>const q=matchMedia('(prefers-color-scheme: dark)');say('dark '+q.matches);q.onchange=()=>say('dark '+q.matches)</script>",
+    "/size": f"<title>Size</title>{SAY}<body style='margin:0'><div id=d style='height:300px;background:#888'>full</div><script>let l='';setInterval(()=>{{const n='size '+innerWidth+'x'+innerHeight+(document.fullscreenElement?' element':'');if(n!=l)say(l=n)}},100);d.onclick=()=>document.fullscreenElement?document.exitFullscreen():d.requestFullscreen()</script>",
     "/keys": f"<title>Keys</title>{SAY}<body><input id=i autofocus><script>i.oninput=()=>say('typed '+i.value);onkeydown=e=>{{if(e.key=='Escape')say('escape')}}</script>",
 }
 
@@ -174,6 +175,45 @@ def test_video_and_sound_play():
     def streams(): return subprocess.run(["pactl", "list", "sink-inputs"], capture_output=True, text=True).stdout
     assert "Corked: no" in streams(), "no sound is flowing"
     a.quit()
+
+def test_mute_silences_the_tab():
+    a = Artery(BASE + "/video"); wait(lambda: said("frames"), "the player"); a.click(300, 200)
+    wait(lambda: loudness() > 500, "sound"); a.key("ctrl+m"); time.sleep(0.5)
+    quiet = loudness(); a.key("ctrl+m"); wait(lambda: loudness() > 500, "sound to return"); a.quit()
+    assert quiet < 5, f"still sounding while muted: {quiet}"
+
+def loudness():
+    """The loudest sample in half a second of what the silent output receives."""
+    import array
+    p = subprocess.Popen(["parec", "-d", "artery_silent.monitor", "--format=s16le", "--channels=1"], stdout=subprocess.PIPE)
+    data = p.stdout.read(44100); p.terminate(); p.wait()
+    return max(map(abs, array.array("h", data)))
+
+def test_zoom_and_full_screen():
+    a = Artery(BASE + "/size"); wait(lambda: said("size 1280x"), "the page"); painted()
+    first = [x for x in says() if x.startswith("size")][-1]
+    a.key("ctrl+plus"); wait(lambda: says()[-1].split("x")[0] != first.split("x")[0], "zoom"); a.key("ctrl+0")
+    wait(lambda: says()[-1] == first, "zoom to reset")
+    a.key("f11"); wait(lambda: says()[-1] == "size 1280x800", "F11 to give the page the whole screen")
+    a.key("f11"); wait(lambda: says()[-1] == first, "F11 to end")
+    a.click(300, 200); wait(lambda: says()[-1] == "size 1280x800 element", "a page's own full screen")
+    a.key("esc"); wait(lambda: says()[-1] == first, "Escape to end it"); a.quit()
+
+def test_moving_and_switching_tabs():
+    a = Artery(BASE + "/one"); wait(lambda: said("one shown"), "page one")
+    a.key("ctrl+t"); a.type(f"{BASE}/two"); a.key("enter"); wait(lambda: said("two shown"), "page two")
+    a.key("ctrl+shift+pageup"); a.key("ctrl+tab"); time.sleep(0.4); a.quit()
+    t = a.saved("tabs"); assert t.index("Page two") < t.index("Page one") and t.startswith("front\t1"), t
+
+def test_a_second_launch_uses_the_open_window():
+    home = tempfile.mkdtemp(prefix="artery-test-")
+    env = {"PULSE_SINK": "artery_silent", "GTK_A11Y": "none", "XDG_DATA_HOME": home + "/data", "XDG_CACHE_HOME": home + "/cache"}
+    first = testbed.ask(["run", [ARTERY, BASE + "/one"], env, os.getcwd()]); started.append(first); wait(lambda: said("one shown"), "page one")
+    second = testbed.ask(["run", [ARTERY, BASE + "/two"], env, os.getcwd()]); started.append(second); wait(lambda: said("two shown"), "the address to be handed over")
+    gone = lambda p: not os.path.exists(f"/proc/{p}") or open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()[0] == "Z"
+    wait(lambda: gone(second), "the second launch to end"); assert not gone(first)
+    testbed.ask(["key", "ctrl+q"]); wait(lambda: gone(first), "Artery to quit")
+    t = open(home + "/data/artery/tabs").read(); assert "Page one" in t and "Page two" in t, t
 
 def test_blocking_and_its_switch():
     a = Artery(BASE + "/trackers"); wait(lambda: said("plain loaded"), "an ordinary request"); wait(lambda: said("tracker "), "the tracker request")
