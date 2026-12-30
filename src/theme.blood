@@ -85,6 +85,7 @@ entry.unsafe image.left { color: @pulse; }
 .hint { color: @quiet; font-size: 13px; }
 .panel { background: @raised; border: 1px solid @line; border-radius: 12px; padding: 6px; box-shadow: 0 10px 34px alpha(black, 0.45); }
 .panel list { background: none; }
+.panel scrollbar, .panel scrollbar * { min-height: 0; }
 .panel row { background: none; border-radius: 7px; padding: 7px 10px; color: @text; }
 .panel row:hover { background: alpha(@field, 0.6); }
 .panel row:selected { background: @field; box-shadow: inset 3px 0 @pulse; }

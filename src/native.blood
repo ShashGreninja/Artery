@@ -34,6 +34,11 @@ pub extern service Gtk {
     fn scrolled_set_child(scrolled: u64, child: u64) = "gtk_scrolled_window_set_child"
     fn scrolled_set_policy(scrolled: u64, across: i32, down: i32) = "gtk_scrolled_window_set_policy"
 
+    fn scrolled_fit_height(scrolled: u64, on: i32) = "gtk_scrolled_window_set_propagate_natural_height"
+    fn scrolled_set_max_height(scrolled: u64, height: i32) = "gtk_scrolled_window_set_max_content_height"
+    fn viewport_scroll_to(viewport: u64, widget: u64, info: u64) = "gtk_viewport_scroll_to"
+    fn get_parent(widget: u64) -> u64 = "gtk_widget_get_parent"
+
     fn button_from_icon(icon: std.ffi.CStr) -> u64 = "gtk_button_new_from_icon_name"
     fn button_new() -> u64 = "gtk_button_new"
     fn button_set_child(button: u64, child: u64) = "gtk_button_set_child"
@@ -88,6 +93,7 @@ pub extern service Gtk {
     fn css_use(display: u64, provider: u64, priority: u32) = "gtk_style_context_add_provider_for_display"
     fn display() -> u64 = "gdk_display_get_default"
     fn settings() -> u64 = "gtk_settings_get_default"
+    fn colour_scheme_type() -> u64 = "gtk_interface_color_scheme_get_type"
 }
 
 /// `GValue`: a type and room for one value.
@@ -110,13 +116,13 @@ pub struct NativeError { domain: u32, code: i32, message: u64 }
 @derive(Copy)
 pub struct FileList { first: u64 }
 
-pub const TYPE_BOOLEAN: u64 = 20
 pub const TYPE_OBJECT: u64 = 80
 
 pub extern service GLib {
     fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, overwrite: i32) -> i32 = "g_setenv"
     fn set_program_name(name: std.ffi.CStr) = "g_set_prgname"
     fn iterate(context: u64, may_block: i32) -> i32 = "g_main_context_iteration"
+    fn idle(callback: u64, data: u64) -> u32 = "g_idle_add"
     fn timeout(milliseconds: u32, callback: u64, data: u64) -> u32 = "g_timeout_add"
     fn connect(object: u64, signal: std.ffi.CStr, callback: u64, data: u64, destroy: u64, flags: u32) -> u64 = "g_signal_connect_data"
     fn ref(object: u64) -> u64 = "g_object_ref"
@@ -124,10 +130,10 @@ pub extern service GLib {
     fn unref(object: u64) = "g_object_unref"
     fn value_init(mut value: Value, kind: u64) -> u64 = "g_value_init"
     fn value_set_object(mut value: Value, object: u64) = "g_value_set_object"
-    fn value_set_boolean(mut value: Value, on: i32) = "g_value_set_boolean"
+    fn value_set_enum(mut value: Value, choice: i32) = "g_value_set_enum"
     fn value_unset(mut value: Value) = "g_value_unset"
     fn set_property(object: u64, name: std.ffi.CStr, value: Value) = "g_object_set_property"
-    fn object_new(kind: u64, count: u32, @ptr names: [std.ffi.CStr], @ptr values: [Value]) -> u64 = "g_object_new_with_properties"
+    fn object_new(kind: u64, count: u32, @ptr names: [u64], @ptr values: [Value]) -> u64 = "g_object_new_with_properties"
     fn bytes_new(bytes: [u8]) -> u64 = "g_bytes_new"
     fn bytes_unref(bytes: u64) = "g_bytes_unref"
     fn error_free(error: u64) = "g_error_free"

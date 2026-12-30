@@ -1,0 +1,272 @@
+/// The window and everything Artery draws itself. Nothing here knows about web pages.
+namespace artery
+
+/// The services every function that touches the window needs.
+pub layer Native = { Gtk, GLib, Web, Calls, std.mem.Arena }
+
+priv const START: i32 = 1
+priv const END: i32 = 2
+priv const CENTER: i32 = 3
+priv const ELLIPSIZE_END: i32 = 3
+priv const SCROLL_NEVER: i32 = 2
+priv const SCROLL_AUTOMATIC: i32 = 1
+priv const SCROLL_EXTERNAL: i32 = 3
+priv const CAPTURE: i32 = 1
+
+@derive(Copy)
+pub struct Window {
+    window: u64
+    back: u64
+    reload: u64
+    address: u64
+    tabs: u64
+    new_tab: u64
+    stack: u64
+    start: u64
+    search: u64
+    pulse: u64
+    panel: u64
+    panel_entry: u64
+    panel_list: u64
+    find: u64
+    find_entry: u64
+    find_count: u64
+    find_up: u64
+    find_down: u64
+    find_close: u64
+    toast: u64
+    css: u64
+}
+
+/// The widgets of one tab in the bar.
+@derive(Copy)
+pub struct TabButton { root: u64, button: u64, title: u64, sound: u64, close: u64 }
+
+/// `text` as a C string that lasts until the main loop's next turn.
+pub fn c(text: str) -> std.ffi.CStr needs { std.mem.Arena } {
+    std.ffi.CStr.from_str(text) catch { std.Malformed { .. } => c"" }
+}
+
+pub fn entry_text(entry: u64) -> str needs { Gtk } { text_of(Gtk.editable_get_text(entry)) }
+
+priv fn icon_button(icon: std.ffi.CStr, tip: std.ffi.CStr, mailbox: u64) -> u64 needs { Native } {
+    let b = Gtk.button_from_icon(icon)
+    Gtk.set_tooltip(b, tip)
+    Gtk.set_align_down(b, CENTER)
+    Gtk.set_focus_on_click(b, 0)
+    let _ = GLib.connect(b, c"clicked", Calls.pressed().raw(), mailbox, 0, 0)
+    b
+}
+
+priv fn entry(hint: std.ffi.CStr, mailbox: u64) -> u64 needs { Native } {
+    let e = Gtk.entry_new()
+    Gtk.entry_set_placeholder(e, hint)
+    let _ = GLib.connect(e, c"activate", Calls.pressed().raw(), mailbox, 0, 0)
+    let _ = GLib.connect(e, c"changed", Calls.edited().raw(), mailbox, 0, 0)
+    e
+}
+
+pub fn Window.open(mailbox: u64, private: bool) -> Window needs { Native } {
+    let window = Gtk.window_new()
+    Gtk.window_set_default_size(window, 1200, 780)
+    Gtk.window_set_title(window, c"Artery")
+
+    let bar = Gtk.box_new(0, 4)
+    Gtk.add_class(bar, c"bar")
+    let back = icon_button(c"go-previous-symbolic", c"Back (Alt+Left)", mailbox)
+    let reload = icon_button(c"view-refresh-symbolic", c"Reload (Ctrl+R)", mailbox)
+    let address = entry(c"Search Google or enter an address", mailbox)
+    Gtk.set_size(address, 380, -1)
+    Gtk.set_align_down(address, CENTER)
+    let tabs = Gtk.box_new(0, 0)
+    let scroller = Gtk.scrolled_new()
+    Gtk.scrolled_set_policy(scroller, SCROLL_EXTERNAL, SCROLL_NEVER)
+    Gtk.scrolled_set_child(scroller, tabs)
+    Gtk.set_expand(scroller, 1)
+    let new_tab = icon_button(c"list-add-symbolic", c"New tab (Ctrl+T)", mailbox)
+    for w in [back, reload, address, scroller, new_tab, Gtk.window_controls_new(1)] { Gtk.box_append(bar, w) }
+    let handle = Gtk.window_handle_new()
+    Gtk.window_handle_set_child(handle, bar)
+    Gtk.window_set_titlebar(window, handle)
+
+    let stack = Gtk.stack_new()
+    let search = entry(c"Search Google or enter an address", mailbox)
+    let start = start_page(search, private)
+    let _ = Gtk.stack_add(stack, start)
+    let overlay = Gtk.overlay_new()
+    Gtk.overlay_set_child(overlay, stack)
+
+    let pulse = Gtk.box_new(0, 0)
+    Gtk.add_class(pulse, c"pulse")
+    Gtk.set_align(pulse, START)
+    Gtk.set_align_down(pulse, START)
+    Gtk.set_visible(pulse, 0)
+    Gtk.overlay_add(overlay, pulse)
+
+    let panel = Gtk.box_new(1, 0)
+    Gtk.add_class(panel, c"panel")
+    Gtk.set_align_down(panel, START)
+    Gtk.set_size(panel, 600, -1)
+    Gtk.set_visible(panel, 0)
+    let panel_entry = entry(c"Type a command, tab or bookmark", mailbox)
+    Gtk.box_append(panel, panel_entry)
+    let panel_list = Gtk.list_new()
+    let _ = GLib.connect(panel_list, c"row-activated", Calls.row().raw(), mailbox, 0, 0)
+    let list_scroller = Gtk.scrolled_new()
+    Gtk.scrolled_set_policy(list_scroller, SCROLL_NEVER, SCROLL_AUTOMATIC)
+    Gtk.scrolled_fit_height(list_scroller, 1)
+    Gtk.scrolled_set_max_height(list_scroller, 380)
+    Gtk.scrolled_set_child(list_scroller, panel_list)
+    Gtk.box_append(panel, list_scroller)
+    Gtk.overlay_add(overlay, panel)
+
+    let find = Gtk.box_new(0, 2)
+    Gtk.add_class(find, c"panel")
+    Gtk.add_class(find, c"find")
+    Gtk.set_align(find, END)
+    Gtk.set_align_down(find, START)
+    Gtk.set_margin_top(find, 10)
+    Gtk.set_margin_end(find, 18)
+    Gtk.set_visible(find, 0)
+    let find_entry = entry(c"Find in page", mailbox)
+    let find_count = Gtk.label_new(c"")
+    Gtk.add_class(find_count, c"count")
+    let find_up = icon_button(c"go-up-symbolic", c"Previous match", mailbox)
+    let find_down = icon_button(c"go-down-symbolic", c"Next match (Enter)", mailbox)
+    let find_close = icon_button(c"window-close-symbolic", c"Close (Esc)", mailbox)
+    for w in [find_entry, find_count, find_up, find_down, find_close] { Gtk.box_append(find, w) }
+    Gtk.overlay_add(overlay, find)
+
+    let toast = Gtk.label_new(c"")
+    Gtk.add_class(toast, c"panel")
+    Gtk.add_class(toast, c"toast")
+    Gtk.label_set_ellipsize(toast, ELLIPSIZE_END)
+    Gtk.label_set_max_width_chars(toast, 70)
+    Gtk.set_align(toast, CENTER)
+    Gtk.set_align_down(toast, END)
+    Gtk.set_margin_bottom(toast, 26)
+    Gtk.set_visible(toast, 0)
+    Gtk.overlay_add(overlay, toast)
+    Gtk.window_set_child(window, overlay)
+
+    let css = Gtk.css_new()
+    Gtk.css_use(Gtk.display(), css, 800)
+
+    let keys = Gtk.key_controller_new()
+    Gtk.controller_set_phase(keys, CAPTURE)
+    let _ = GLib.connect(keys, c"key-pressed", Calls.key().raw(), mailbox, 0, 0)
+    Gtk.add_controller(window, keys)
+    let _ = GLib.connect(window, c"close-request", Calls.close().raw(), mailbox, 0, 0)
+    let _ = GLib.connect(window, c"notify::focus-widget", Calls.focus().raw(), mailbox, 0, 0)
+
+    Window {
+        window, back, reload, address, tabs, new_tab, stack, start, search, pulse, panel, panel_entry, panel_list
+        find, find_entry, find_count, find_up, find_down, find_close, toast, css
+    }
+}
+
+priv fn start_page(search: u64, private: bool) -> u64 needs { Native } {
+    let page = Gtk.box_new(1, 0)
+    Gtk.add_class(page, c"start")
+    let middle = Gtk.box_new(1, 20)
+    Gtk.set_align(middle, CENTER)
+    Gtk.set_align_down(middle, CENTER)
+    Gtk.set_expand_down(middle, 1)
+    Gtk.set_margin_bottom(middle, 90)
+    let name = Gtk.label_new(c"artery")
+    Gtk.add_class(name, c"wordmark")
+    let rule = Gtk.box_new(0, 0)
+    Gtk.add_class(rule, c"rule")
+    Gtk.set_align(rule, CENTER)
+    Gtk.set_size(search, 520, -1)
+    let hint = Gtk.label_new(if private { c"Private window. Nothing you do here is saved." } else { c"Ctrl+K for commands" })
+    Gtk.add_class(hint, c"hint")
+    for w in [name, rule, search, hint] { Gtk.box_append(middle, w) }
+    Gtk.box_append(page, middle)
+    page
+}
+
+pub fn Window.use_theme(w: Window, t: artery.theme.Theme) needs { Native } {
+    Gtk.css_load(w.css, c(artery.theme.css(t)))
+    // Also darkens native menus and tells pages which colour scheme to use.
+    let scheme = Value { kind: 0, data: 0, more: 0 }
+    let _ = GLib.value_init(mut scheme, Gtk.colour_scheme_type())
+    GLib.value_set_enum(mut scheme, if t.dark { 2 } else { 3 })
+    GLib.set_property(Gtk.settings(), c"gtk-interface-color-scheme", scheme)
+}
+
+pub fn Window.add_tab(w: Window, mailbox: u64) -> TabButton needs { Native } {
+    let root = Gtk.box_new(0, 0)
+    Gtk.add_class(root, c"tab")
+    let sound = icon_button(c"audio-volume-high-symbolic", c"Mute (Ctrl+M)", mailbox)
+    Gtk.add_class(sound, c"sound")
+    Gtk.set_visible(sound, 0)
+    let title = Gtk.label_new(c"New tab")
+    Gtk.add_class(title, c"title")
+    Gtk.label_set_ellipsize(title, ELLIPSIZE_END)
+    Gtk.label_set_xalign(title, 0.0)
+    Gtk.set_size(title, 96, -1)
+    Gtk.label_set_max_width_chars(title, 16)
+    let button = Gtk.button_new()
+    Gtk.button_set_child(button, title)
+    Gtk.set_focus_on_click(button, 0)
+    let _ = GLib.connect(button, c"clicked", Calls.pressed().raw(), mailbox, 0, 0)
+    let close = icon_button(c"window-close-symbolic", c"Close tab (Ctrl+W)", mailbox)
+    Gtk.add_class(close, c"close")
+    for part in [sound, button, close] { Gtk.box_append(root, part) }
+    let middle = Gtk.click_gesture_new()
+    Gtk.gesture_set_button(middle, 2)
+    let _ = GLib.connect(middle, c"released", Calls.middle_click().raw(), mailbox, 0, 0)
+    Gtk.add_controller(root, middle)
+    Gtk.box_append(w.tabs, root)
+    TabButton { root, button, title, sound, close }
+}
+
+/// Replaces an entry's text without it counting as typing.
+pub fn set_entry(mailbox: u64, entry: u64, text: str) needs { Native } {
+    if entry_text(entry) == text { return }
+    set_quiet(mailbox, true)
+    Gtk.editable_set_text(entry, c(text))
+    set_quiet(mailbox, false)
+}
+
+priv fn set_quiet(mailbox: u64, quiet: bool) {
+    std.hot.with_box_mut<Mailbox, ()>(mailbox) { mut m => m.quiet = quiet }
+}
+
+/// One line of the suggestion panel.
+pub fn Window.add_row(w: Window, name: str, detail: str) needs { Native } {
+    let row = Gtk.box_new(0, 14)
+    let label = Gtk.label_new(c(name))
+    Gtk.label_set_ellipsize(label, ELLIPSIZE_END)
+    Gtk.label_set_xalign(label, 0.0)
+    Gtk.set_expand(label, 1)
+    let more = Gtk.label_new(c(detail))
+    Gtk.label_set_ellipsize(more, ELLIPSIZE_END)
+    Gtk.label_set_max_width_chars(more, 34)
+    Gtk.add_class(more, c"detail")
+    Gtk.box_append(row, label)
+    Gtk.box_append(row, more)
+    Gtk.list_append(w.panel_list, row)
+}
+
+/// Highlights a row and scrolls it into view.
+pub fn Window.select_row(w: Window, index: u64) needs { Native } {
+    let row = Gtk.list_row_at(w.panel_list, index.to_i32())
+    if row == 0 { return }
+    Gtk.list_select(w.panel_list, row)
+    Gtk.viewport_scroll_to(Gtk.get_parent(w.panel_list), row, 0)
+}
+
+/// Puts the panel under the address bar, or in the middle for the command palette.
+pub fn Window.place_panel(w: Window, palette: bool) needs { Native } {
+    Gtk.set_visible(w.panel_entry, if palette { 1 } else { 0 })
+    Gtk.set_align(w.panel, if palette { CENTER } else { START })
+    Gtk.set_margin_top(w.panel, if palette { 70 } else { 4 })
+    Gtk.set_margin_start(w.panel, if palette { 0 } else { 70 })
+    Gtk.set_visible(w.panel, 1)
+}
+
+pub fn set_class(widget: u64, class: std.ffi.CStr, on: bool) needs { Gtk } {
+    if on { Gtk.add_class(widget, class) } else { Gtk.remove_class(widget, class) }
+}
