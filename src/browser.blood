@@ -43,7 +43,8 @@ pub struct Item { name: str, detail: str, choice: Choice }
 @derive(Copy, Eq)
 pub enum PanelMode { Closed, Address, Palette }
 
-pub struct Folders { data: str, cache: str, downloads: str }
+/// Where things are kept. `profile` is what `--profile` gave, or empty.
+pub struct Folders { data: str, cache: str, downloads: str, profile: str }
 
 pub struct Browser {
     mailbox: u64
@@ -721,6 +722,7 @@ priv fn Browser.open_private(mut b: Browser) needs { Native, Machine } {
     try {
         let cmd = std.sys.command(std.sys.Process.self_path()?)
         cmd.args.push("--private")
+        if !b.folders.profile.is_empty() { cmd.args.push("--profile"); cmd.args.push(b.folders.profile.clone()) }
         let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true, detached: true }
         let child = std.sys.spawn_io(cmd, options)?
         match move child.detach() {

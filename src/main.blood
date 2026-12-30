@@ -31,14 +31,19 @@ priv fn read_options(args: Vec<str>) -> Options {
     o
 }
 
+/// Prints `text` and returns the exit code: 0 when it was written.
+priv fn say(text: str) -> u8 needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out("$text\n")?; 0 } catch { std.sys.IoError { .. } => 1 }
+}
+
 priv fn folders(profile: str) -> Folders needs { std.sys.Env, GLib } {
     let downloads = text_of(GLib.special_dir(2))
     let home = std.sys.Env.var("HOME") ?? "/"
     if downloads.is_empty() { downloads = "$home/Downloads" }
-    if !profile.is_empty() { return Folders { data: "$profile/data", cache: "$profile/cache", downloads: "$profile/downloads" } }
+    if !profile.is_empty() { return Folders { data: "$profile/data", cache: "$profile/cache", downloads: "$profile/downloads", profile: profile.clone() } }
     let data = std.sys.Env.var("XDG_DATA_HOME") ?? "$home/.local/share"
     let cache = std.sys.Env.var("XDG_CACHE_HOME") ?? "$home/.cache"
-    Folders { data: "$data/artery", cache: "$cache/artery", downloads }
+    Folders { data: "$data/artery", cache: "$cache/artery", downloads, profile: "" }
 }
 
 /// Hands `urls` to an Artery that is already running. Returns whether there was one.
@@ -65,8 +70,8 @@ priv fn main_loop(mut b: Browser) needs { Gtk, GLib, Web, Calls, Machine } {
 pub fn main() -> u8 {
     provide { Gtk, GLib, Web, Calls, std.sys.Host } {
         let options = read_options(std.os.args())
-        if options.bad == "--version" { std.sys.Stdio.eprintln("artery $VERSION"); return 0 }
-        if options.bad == "--help" || options.bad == "-h" { std.sys.Stdio.eprintln(HELP); return 0 }
+        if options.bad == "--version" { return say("artery $VERSION") }
+        if options.bad == "--help" || options.bad == "-h" { return say(HELP) }
         if !options.bad.is_empty() { std.sys.Stdio.eprintln("artery: unknown option ${options.bad}\nTry artery --help"); return 2 }
 
         GLib.set_program_name(APP_ID)
