@@ -1,0 +1,106 @@
+/// Everything Artery can be told to do, and the keys that do it.
+namespace artery
+
+@derive(Copy, Eq, Show)
+pub enum Command {
+    NewTab, CloseTab, ReopenTab, NextTab, PreviousTab, MoveTabLeft, MoveTabRight
+    GoToTab { index: u64 }
+    FocusAddress, OpenPalette, Find
+    Back, Forward, Reload, ReloadFresh, Stop
+    Bookmark, ToggleMute, PictureInPicture, ToggleBlocking
+    ZoomIn, ZoomOut, ZoomReset, Fullscreen
+    PrivateWindow, Quit
+    UseTheme { index: u64 }
+}
+
+/// A palette entry: what it is called, its keys, and what it does.
+pub struct CommandInfo { pub name: str, pub keys: str, pub command: Command }
+
+pub fn commands() -> Vec<CommandInfo> {
+    let all: Vec<CommandInfo> = [
+        CommandInfo { name: "New tab", keys: "Ctrl+T", command: .NewTab },
+        CommandInfo { name: "Close tab", keys: "Ctrl+W", command: .CloseTab },
+        CommandInfo { name: "Reopen closed tab", keys: "Ctrl+Shift+T", command: .ReopenTab },
+        CommandInfo { name: "Next tab", keys: "Ctrl+Tab", command: .NextTab },
+        CommandInfo { name: "Previous tab", keys: "Ctrl+Shift+Tab", command: .PreviousTab },
+        CommandInfo { name: "Move tab left", keys: "Ctrl+Shift+PgUp", command: .MoveTabLeft },
+        CommandInfo { name: "Move tab right", keys: "Ctrl+Shift+PgDn", command: .MoveTabRight },
+        CommandInfo { name: "Search or enter address", keys: "Ctrl+L", command: .FocusAddress },
+        CommandInfo { name: "Find in page", keys: "Ctrl+F", command: .Find },
+        CommandInfo { name: "Back", keys: "Alt+Left", command: .Back },
+        CommandInfo { name: "Forward", keys: "Alt+Right", command: .Forward },
+        CommandInfo { name: "Reload", keys: "Ctrl+R", command: .Reload },
+        CommandInfo { name: "Reload without cache", keys: "Ctrl+Shift+R", command: .ReloadFresh },
+        CommandInfo { name: "Bookmark this page", keys: "Ctrl+D", command: .Bookmark },
+        CommandInfo { name: "Mute or unmute tab", keys: "Ctrl+M", command: .ToggleMute },
+        CommandInfo { name: "Pop out video", keys: "Ctrl+Shift+P", command: .PictureInPicture },
+        CommandInfo { name: "Turn blocking on or off for this site", keys: "Ctrl+Shift+B", command: .ToggleBlocking },
+        CommandInfo { name: "Zoom in", keys: "Ctrl++", command: .ZoomIn },
+        CommandInfo { name: "Zoom out", keys: "Ctrl+-", command: .ZoomOut },
+        CommandInfo { name: "Reset zoom", keys: "Ctrl+0", command: .ZoomReset },
+        CommandInfo { name: "Full screen", keys: "F11", command: .Fullscreen },
+        CommandInfo { name: "New private window", keys: "Ctrl+Shift+N", command: .PrivateWindow },
+        CommandInfo { name: "Quit", keys: "Ctrl+Q", command: .Quit },
+    ]
+    all
+}
+
+/// Modifier keys held during a key press, as GDK reports them.
+pub const SHIFT: u32 = 1
+pub const CONTROL: u32 = 4
+pub const ALT: u32 = 8
+
+/// The key values Artery cares about, from `gdkkeysyms.h`.
+pub const KEY_ESCAPE: u32 = 0xff1b
+pub const KEY_ENTER: u32 = 0xff0d
+pub const KEY_KEYPAD_ENTER: u32 = 0xff8d
+pub const KEY_UP: u32 = 0xff52
+pub const KEY_DOWN: u32 = 0xff54
+priv const KEY_LEFT: u32 = 0xff51
+priv const KEY_RIGHT: u32 = 0xff53
+priv const KEY_PAGE_UP: u32 = 0xff55
+priv const KEY_PAGE_DOWN: u32 = 0xff56
+priv const KEY_TAB: u32 = 0xff09
+priv const KEY_SHIFT_TAB: u32 = 0xfe20
+priv const KEY_F5: u32 = 0xffc2
+priv const KEY_F6: u32 = 0xffc3
+priv const KEY_F11: u32 = 0xffc8
+priv const KEY_KEYPAD_ADD: u32 = 0xffab
+priv const KEY_KEYPAD_SUBTRACT: u32 = 0xffad
+
+/// The command bound to `key` with `held` modifiers, if any.
+pub fn shortcut(key: u32, held: u32) -> Option<Command> {
+    let mods = held & (SHIFT | CONTROL | ALT)
+    let shift = mods & SHIFT != 0
+    if mods == ALT {
+        if key == KEY_LEFT { return .Some(.Back) }
+        if key == KEY_RIGHT { return .Some(.Forward) }
+        return .None
+    }
+    if mods == 0 || mods == SHIFT {
+        if key == KEY_F5 { return if shift { .Some(.ReloadFresh) } else { .Some(.Reload) } }
+        if key == KEY_F6 && !shift { return .Some(.FocusAddress) }
+        if key == KEY_F11 && !shift { return .Some(.Fullscreen) }
+        return .None
+    }
+    if mods & CONTROL == 0 || mods & ALT != 0 { return .None }
+    if key == KEY_TAB || key == KEY_SHIFT_TAB { return if shift { .Some(.PreviousTab) } else { .Some(.NextTab) } }
+    if key == KEY_PAGE_UP { return if shift { .Some(.MoveTabLeft) } else { .Some(.PreviousTab) } }
+    if key == KEY_PAGE_DOWN { return if shift { .Some(.MoveTabRight) } else { .Some(.NextTab) } }
+    // `+` needs Shift on most layouts, so zoom ignores it.
+    if key == '+' || key == '=' || key == KEY_KEYPAD_ADD { return .Some(.ZoomIn) }
+    if key == '-' || key == KEY_KEYPAD_SUBTRACT { return .Some(.ZoomOut) }
+    let letter = if key >= 'A' && key <= 'Z' { key + 32 } else { key }
+    if shift {
+        return match letter {
+            't' => .Some(.ReopenTab), 'r' => .Some(.ReloadFresh), 'n' => .Some(.PrivateWindow)
+            'p' => .Some(.PictureInPicture), 'b' => .Some(.ToggleBlocking), _ => .None
+        }
+    }
+    if key >= '1' && key <= '9' { return .Some(.GoToTab { index: (key - '1').to_u64() }) }
+    match letter {
+        't' => .Some(.NewTab), 'w' => .Some(.CloseTab), 'l' => .Some(.FocusAddress), 'k' => .Some(.OpenPalette)
+        'f' => .Some(.Find), 'r' => .Some(.Reload), 'd' => .Some(.Bookmark), 'm' => .Some(.ToggleMute)
+        '0' => .Some(.ZoomReset), 'q' => .Some(.Quit), _ => .None
+    }
+}

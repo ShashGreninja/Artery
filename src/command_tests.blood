@@ -1,0 +1,24 @@
+namespace artery
+
+test "shortcuts reach their commands" {
+    assert shortcut('t', CONTROL) == .Some(.NewTab)
+    assert shortcut('T', CONTROL | SHIFT) == .Some(.ReopenTab)
+    assert shortcut('1', CONTROL) == .Some(.GoToTab { index: 0 })
+    assert shortcut('+', CONTROL | SHIFT) == .Some(.ZoomIn)
+    assert shortcut(0xff09, CONTROL) == .Some(.NextTab)
+    assert shortcut(0xfe20, CONTROL | SHIFT) == .Some(.PreviousTab)
+}
+
+test "lock keys do not disturb shortcuts" {
+    let caps_lock: u32 = 2
+    let num_lock: u32 = 16
+    assert shortcut('W', CONTROL | caps_lock | num_lock) == .Some(.CloseTab)
+}
+
+test "ordinary typing is left to the page" {
+    assert shortcut('t', 0) == .None
+    assert shortcut('T', SHIFT) == .None
+    assert shortcut('c', CONTROL) == .None
+    assert shortcut('v', CONTROL) == .None
+    assert shortcut('t', CONTROL | ALT) == .None
+}
