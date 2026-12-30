@@ -1,0 +1,29 @@
+namespace artery.blocker
+
+test "rules are valid JSON with one entry per service" {
+    let json = rules(["a.test"])
+    let _ = std.json.format_pretty(json)?
+    assert hosts().len() > 120
+    assert json.contains("^https?://([^/]+\\\\.)?doubleclick\\\\.net[/:]")
+    assert json.contains("\"*youtube.com\"") && json.contains("\"*a.test\"")
+}
+
+test "no service is listed twice" {
+    let seen: Set<str> = Set.new<str>()
+    for h in hosts() { assert seen.insert(h.clone()) }
+}
+
+test "YouTube and allowed sites are spared" {
+    assert !covers("youtube.com", []) && !covers("m.youtube.com", [])
+    assert covers("notyoutube.com", [])
+    assert covers("news.test", []) && !covers("news.test", ["news.test"])
+}
+
+test "an odd site name cannot break the rules" {
+    let _ = std.json.format_pretty(rules(["x\"],\"y\":[\"z"]))?
+}
+
+test "a changed list gets a new identifier" {
+    assert identifier(rules([])) != identifier(rules(["a.test"]))
+    assert identifier(rules([])) == identifier(rules([]))
+}

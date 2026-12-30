@@ -1,0 +1,95 @@
+/// Builds the rules WebKit uses to drop ad and tracker requests before they start.
+namespace artery.blocker
+
+/// Sites never touched: YouTube fights blockers, and reliable playback matters more.
+priv const SPARED: [str; 3] = ["youtube.com", "youtube-nocookie.com", "youtu.be"]
+
+/// Advertising and tracking services, grouped by owner. Chosen by hand: each one serves
+/// ads or measures visitors, and none is known to carry content that pages need.
+priv const HOSTS: str = """
+doubleclick.net googlesyndication.com googleadservices.com google-analytics.com adservice.google.com googletagservices.com googletagmanager.com
+connect.facebook.net facebook.com/tr
+amazon-adsystem.com assoc-amazon.com
+ads-twitter.com analytics.twitter.com static.ads-twitter.com
+ads.linkedin.com px.ads.linkedin.com snap.licdn.com
+analytics.tiktok.com ads.tiktok.com
+bat.bing.com clarity.ms
+criteo.com criteo.net taboola.com outbrain.com adnxs.com rubiconproject.com pubmatic.com openx.net casalemedia.com
+indexww.com adsrvr.org bidswitch.net smartadserver.com 33across.com sharethrough.com triplelift.com 3lift.com
+media.net contextweb.com lijit.com sovrn.com gumgum.com teads.tv yieldmo.com adform.net adroll.com advertising.com
+adcolony.com applovin.com mopub.com inmobi.com unityads.unity3d.com vungle.com moatads.com moatpixel.com
+doubleverify.com adsafeprotected.com serving-sys.com flashtalking.com innovid.com spotxchange.com spotx.tv
+springserve.com tremorhub.com undertone.com zemanta.com revcontent.com mgid.com propellerads.com popads.net popcash.net
+exoclick.com juicyads.com trafficjunky.net adsterra.com buysellads.com carbonads.net carbonads.com
+scorecardresearch.com quantserve.com quantcount.com chartbeat.com chartbeat.net comscore.com imrworldwide.com
+hotjar.com hotjar.io mouseflow.com crazyegg.com fullstory.com luckyorange.com inspectlet.com smartlook.com
+mixpanel.com amplitude.com segment.io segment.com heapanalytics.com kissmetrics.com matomo.cloud statcounter.com
+omtrdc.net demdex.net everesttech.net 2o7.net bluekai.com krxd.net exelator.com eyeota.net rlcdn.com
+liveramp.com tapad.com agkn.com mathtag.com turn.com rfihub.com crwdcntrl.net bounceexchange.com bouncex.net
+permutive.com permutive.app id5-sync.com liadm.com adsymptotic.com parsely.com nr-data.net
+branch.io app-measurement.com appsflyer.com adjust.com kochava.com singular.net
+optimizely.com vwo.com visualwebsiteoptimizer.com pingdom.net newrelic.com
+yandex.ru/metrika mc.yandex.ru an.yandex.ru top-fwz1.mail.ru hm.baidu.com
+"""
+
+pub fn hosts() -> Vec<str> {
+    [h.clone() for h in HOSTS.replace("\n", " ").split(" ") if !h.is_empty()]
+}
+
+/// Whether blocking applies to pages on `site`.
+pub fn covers(site: str, allowed: Vec<str>) -> bool {
+    for s in SPARED { if belongs(site, s) { return false } }
+    for s in allowed { if belongs(site, s) { return false } }
+    true
+}
+
+priv fn belongs(site: str, parent: str) -> bool {
+    site == parent || site.ends_with(".$parent")
+}
+
+/// Content-blocker JSON. Only third-party requests are dropped, so visiting one of
+/// these companies' own sites still works.
+pub fn rules(allowed: Vec<str>) -> str {
+    let except = ""
+    for s in SPARED { push_domain(mut except, s) }
+    for s in allowed { push_domain(mut except, s) }
+    let out = "["
+    for h in hosts() {
+        if out.len() > 1 { out.push(",") }
+        out.push("{\"trigger\":{\"url-filter\":\"")
+        out.push(pattern(h))
+        out.push("\",\"load-type\":[\"third-party\"],\"unless-domain\":[")
+        out.push(except)
+        out.push("]},\"action\":{\"type\":\"block\"}}")
+    }
+    out.push("]")
+    out
+}
+
+priv fn push_domain(mut list: str, site: str) {
+    if !list.is_empty() { list.push(",") }
+    // The star also covers every subdomain.
+    list.push("\"*")
+    for i in 0..site.len() {
+        let c = site.byte(i)
+        if c == '.' || c == '-' || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { list.push_byte(c) }
+    }
+    list.push("\"")
+}
+
+/// A JSON-escaped regular expression for a host and its subdomains, with an optional path.
+priv fn pattern(host: str) -> str {
+    let out = "^https?://([^/]+\\\\.)?"
+    out.push(host.replace(".", "\\\\."))
+    if !host.contains("/") { out.push("[/:]") }
+    out
+}
+
+/// Names a rule set, so a changed list or exception is compiled again and an
+/// unchanged one is loaded straight from disk.
+pub fn identifier(rules: str) -> str {
+    let h: u64 = 14695981039346656037
+    let b: [u8] = rules
+    for c in b { h = (h ^ c.to_u64()).wrapping_mul(1099511628211) }
+    "artery-$h"
+}
