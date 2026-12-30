@@ -1,0 +1,40 @@
+namespace artery.address
+
+test "addresses open directly" {
+    assert resolve("example.com") == "https://example.com"
+    assert resolve("  en.wikipedia.org/wiki/Blood ") == "https://en.wikipedia.org/wiki/Blood"
+    assert resolve("https://a.b/c?d=e") == "https://a.b/c?d=e"
+    assert resolve("localhost:3000/x") == "http://localhost:3000/x"
+    assert resolve("192.168.1.1") == "http://192.168.1.1"
+    assert resolve("example.com:8443") == "https://example.com:8443"
+    assert resolve("/tmp/a b.html") == "file:///tmp/a%20b.html"
+    assert resolve("github.com/a/b.js") == "https://github.com/a/b.js"
+}
+
+test "everything else is a Google search" {
+    assert resolve("blood language") == "https://www.google.com/search?q=blood+language"
+    assert resolve("c++ & rust?") == "https://www.google.com/search?q=c%2B%2B+%26+rust%3F"
+    assert resolve("weather") == "https://www.google.com/search?q=weather"
+    assert resolve("node.js") == "https://www.google.com/search?q=node.js"
+    assert resolve("3.14") == "https://www.google.com/search?q=3.14"
+    assert resolve("what is example.com") == "https://www.google.com/search?q=what+is+example.com"
+    assert resolve("wait...") == "https://www.google.com/search?q=wait..."
+}
+
+test "scripts typed into the bar never run" {
+    assert resolve("javascript:alert(1)").starts_with("https://www.google.com/search?q=")
+    assert resolve("data:text/html,hi").starts_with("https://www.google.com/search?q=")
+}
+
+test "hosts cannot be spoofed by user names" {
+    assert host("https://google.com@evil.test/login") == "evil.test"
+    assert host("https://WWW.Example.com:443/x") == "www.example.com"
+    assert site("https://www.youtube.com/watch?v=1") == "youtube.com"
+    assert host("https://a.test/?q=x@b.test") == "a.test"
+    assert host("about:blank") == ""
+}
+
+test "pages that belong elsewhere" {
+    assert is_external("mailto:a@b.test") && !is_external("https://a.test")
+    assert is_web("http://a.test") && !is_web("file:///etc/passwd")
+}

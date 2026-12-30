@@ -1,0 +1,106 @@
+/// Turns what someone types into the address bar into a URL.
+namespace artery.address
+
+/// File endings that look like domains but are far more often search words.
+priv const FILE_ENDINGS: [str; 14] = ["js", "ts", "txt", "html", "css", "json", "cpp", "hpp", "jsx", "tsx", "exe", "blood", "toml", "yaml"]
+
+/// The URL to open for `typed`: the address itself, or a Google search for it.
+pub fn resolve(typed: str) -> str {
+    let text = typed.trim().clone()
+    if text.is_empty() { return "about:blank" }
+    if has_scheme(text) { return text }
+    if text.starts_with("/") { return file_url(text) }
+    if !looks_like_host(text) { return search_url(text) }
+    let host = host_part(text)
+    if host == "localhost" || is_ipv4(host) { "http://$text" } else { "https://$text" }
+}
+
+pub fn search_url(words: str) -> str {
+    let url = "https://www.google.com/search?q="
+    std.url.encode_form(mut url, words)
+    url
+}
+
+/// The lower-case host of `url` without a port or user name; empty when it has none.
+pub fn host(url: str) -> str {
+    let at = url.find("://") ?? return ""
+    std.text.ascii_lower_str(host_part(url[at + 3..url.len()]))
+}
+
+/// The host as people say it, without a leading `www.`.
+pub fn site(url: str) -> str {
+    let h = host(url)
+    if h.starts_with("www.") { h[4..h.len()].clone() } else { h }
+}
+
+pub fn is_secure(url: str) -> bool { url.starts_with("https://") }
+
+/// Pages worth remembering in history, sessions and bookmarks.
+pub fn is_web(url: str) -> bool { url.starts_with("https://") || url.starts_with("http://") }
+
+/// Whether `url` belongs to another program, such as a mail client.
+pub fn is_external(url: str) -> bool { url.starts_with("mailto:") || url.starts_with("tel:") }
+
+priv fn has_scheme(text: str) -> bool {
+    let lower = std.text.ascii_lower_str(text)
+    for scheme in ["https://", "http://", "file://", "about:"] {
+        if lower.starts_with(scheme) { return true }
+    }
+    false
+}
+
+priv fn file_url(path: str) -> str {
+    let url = "file://"
+    for part in path.split("/") {
+        if part.is_empty() { continue }
+        url.push("/")
+        std.url.encode_component(mut url, part)
+    }
+    url
+}
+
+/// The host at the start of `rest`, which begins just after `://`.
+priv fn host_part(rest: str) -> str {
+    let end = rest.len()
+    for i in 0..rest.len() {
+        let c = rest.byte(i)
+        if c == '/' || c == '?' || c == '#' { end = i; break }
+    }
+    let start: u64 = 0
+    for i in 0..end { if rest.byte(i) == '@' { start = i + 1 } }
+    if start < end && rest.byte(start) == '[' { return rest[start..end].clone() }
+    for i in start..end { if rest.byte(i) == ':' { end = i; break } }
+    rest[start..end].clone()
+}
+
+priv fn looks_like_host(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) <= ' ' { return false } }
+    let h = std.text.ascii_lower_str(host_part(text))
+    if h == "localhost" || is_ipv4(h) { return true }
+    let labels = h.split(".")
+    if labels.len() < 2 { return false }
+    for label in labels { if label.is_empty() { return false } }
+    let last = labels[labels.len() - 1].clone()
+    if last.len() < 2 || is_number(last) { return false }
+    for i in 0..last.len() {
+        let c = last.byte(i)
+        if c < 128 && !(c >= 'a' && c <= 'z') && c != '-' && !(c >= '0' && c <= '9') { return false }
+    }
+    if h.len() == text.len() {
+        for ending in FILE_ENDINGS { if last == ending { return false } }
+    }
+    true
+}
+
+priv fn is_ipv4(h: str) -> bool {
+    let parts = h.split(".")
+    if parts.len() != 4 { return false }
+    for part in parts { if !is_number(part) || part.len() > 3 { return false } }
+    true
+}
+
+priv fn is_number(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }
+    true
+}
