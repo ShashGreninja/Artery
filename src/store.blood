@@ -1,0 +1,138 @@
+/// What Artery remembers between launches: plain tab-separated text files in
+/// `~/.local/share/artery`, readable only by their owner.
+namespace artery.store
+
+@derive(Eq, Show)
+pub struct Page { pub url: str, pub title: str }
+
+/// Settings with a line each in `settings`.
+@derive(Eq, Show)
+pub struct Settings {
+    pub theme: str
+    /// Sites where blocking is off.
+    pub allowed: Vec<str>
+}
+
+/// History keeps at most this many pages.
+pub const HISTORY_LIMIT: u64 = 5000
+
+/// Titles come from web pages, so line breaks and tabs in them must not break a file.
+priv fn clean(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let b: [u8] = text
+    for c in b { out.push_byte(if c < ' ' { ' ' } else { c }) }
+    out.to_str() ?? ""
+}
+
+pub fn encode_page(p: Page) -> str {
+    let line = clean(p.url)
+    line.push("\t")
+    line.push(clean(p.title))
+    line.push("\n")
+    line
+}
+
+pub fn encode_pages(pages: Vec<Page>) -> str {
+    let out = ""
+    for p in pages { out.push(encode_page(p)) }
+    out
+}
+
+/// Reads pages, skipping lines that are damaged.
+pub fn decode_pages(text: str) -> Vec<Page> {
+    let pages: Vec<Page> = []
+    for line in text.lines() {
+        let tab = line.find("\t") ?? continue
+        if tab == 0 { continue }
+        pages.push(Page { url: line[0..tab].clone(), title: line[tab + 1..line.len()].clone() })
+    }
+    pages
+}
+
+/// Newest first, each address once.
+pub fn newest_first(pages: Vec<Page>) -> Vec<Page> {
+    let seen: Set<str> = Set.new<str>()
+    let out: Vec<Page> = []
+    let i = pages.len()
+    while i > 0 && out.len() < HISTORY_LIMIT {
+        i -= 1
+        if seen.insert(pages[i].url.clone()) { out.push(pages[i].clone()) }
+    }
+    out
+}
+
+/// Pages whose address or title contains every word of `query`, best first.
+/// Sites whose name starts with the query come before other matches.
+pub fn matching(pages: Vec<Page>, query: str, limit: u64) -> Vec<Page> {
+    let words = [std.text.ascii_lower_str(w) for w in query.split(" ") if !w.is_empty()]
+    let strong: Vec<Page> = []
+    let weak: Vec<Page> = []
+    if words.is_empty() { return strong }
+    for p in pages {
+        let url = std.text.ascii_lower_str(p.url)
+        let title = std.text.ascii_lower_str(p.title)
+        let all = true
+        for w in words { if !url.contains(w) && !title.contains(w) { all = false; break } }
+        if !all { continue }
+        if artery.address.site(p.url).starts_with(words[0]) { strong.push(p.clone()) } else if weak.len() < limit { weak.push(p.clone()) }
+        if strong.len() == limit { break }
+    }
+    for p in move weak { if strong.len() < limit { strong.push(move p) } }
+    strong
+}
+
+pub fn encode_settings(s: Settings) -> str {
+    let out = "theme\t${clean(s.theme)}\n"
+    for site in s.allowed { out.push("allow\t${clean(site)}\n") }
+    out
+}
+
+pub fn decode_settings(text: str) -> Settings {
+    let s = Settings { theme: "Arterial", allowed: [] }
+    for p in decode_pages(text) {
+        if p.url == "theme" { s.theme = p.title.clone() }
+        if p.url == "allow" { s.allowed.push(p.title.clone()) }
+    }
+    s
+}
+
+/// The text of the file at `path`, or nothing when it is missing or unreadable.
+pub fn load(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) catch { _ => "" }
+}
+
+/// Replaces a file in one step, so a crash never leaves half of it.
+pub fn save(path: str, text: str) needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.write_atomic(path, text) catch { e => std.sys.Stdio.eprintln("artery: could not save ${e.path}") }
+}
+
+pub fn append(path: str, text: str) needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let fd = std.sys.Fs.open(path, .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, text)?
+    } catch { e => std.sys.Stdio.eprintln("artery: could not save ${e.path}") }
+}
+
+/// A name for a new download that does not clash with an existing file:
+/// `report.pdf`, then `report (1).pdf`.
+pub fn free_name(folder: str, suggested: str) -> str needs { std.sys.Fs } {
+    let name = safe_name(suggested)
+    let dot = name.len()
+    for i in 1..name.len() { if name.byte(i) == '.' { dot = i } }
+    let path = "$folder/$name"
+    let n: u64 = 0
+    while (std.sys.Fs.exists(path) catch { _ => false }) && n < 10000 {
+        n += 1
+        path = "$folder/${name[0..dot]} ($n)${name[dot..name.len()]}"
+    }
+    path
+}
+
+/// A website suggests download names, so nothing in one may leave the folder or hide the file.
+pub fn safe_name(suggested: str) -> str {
+    let out = clean(suggested).replace("/", "_").trim().clone()
+    while out.starts_with(".") { out = out[1..out.len()].clone() }
+    if out.len() > 200 { out = out[out.floor_char_boundary(out.len() - 200)..out.len()].clone() }
+    if out.is_empty() { "download" } else { out }
+}

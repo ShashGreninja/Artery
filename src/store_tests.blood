@@ -1,0 +1,55 @@
+namespace artery.store
+
+priv fn page(url: str, title: str) -> Page { Page { url: url.clone(), title: title.clone() } }
+
+test "pages survive saving and loading" {
+    let pages: Vec<Page> = [page("https://a.test/", "A title"), page("https://b.test/?q=1", "ब्लड 🩸")]
+    assert decode_pages(encode_pages(pages)) == pages
+}
+
+test "a hostile title cannot add entries" {
+    let text = encode_page(page("https://a.test/", "x\nhttps://evil.test/\tEvil"))
+    assert decode_pages(text).len() == 1
+}
+
+test "damaged lines are skipped" {
+    assert decode_pages("no tab here\n\t\nhttps://a.test/\tok\n").len() == 1
+}
+
+test "history lists each page once, newest first" {
+    let h = newest_first([page("https://a.test/", "old"), page("https://b.test/", "b"), page("https://a.test/", "new")])
+    assert h == [page("https://a.test/", "new"), page("https://b.test/", "b")]
+}
+
+test "matching prefers sites that start with the query" {
+    let h: Vec<Page> = [page("https://x.test/?git", "x"), page("https://github.com/a", "A repo"), page("https://c.test/", "other")]
+    let m = matching(h, "git", 5)
+    assert m.len() == 2 && m[0].url == "https://github.com/a"
+    assert matching(h, "GIT repo", 5).len() == 1
+    assert matching(h, "", 5).is_empty()
+    assert matching(h, "git", 1).len() == 1
+}
+
+test "settings survive saving and loading" {
+    let s = Settings { theme: "Clot", allowed: ["a.test", "b.test"] }
+    assert decode_settings(encode_settings(s)) == s
+    assert decode_settings("") == Settings { theme: "Arterial", allowed: [] }
+}
+
+test "downloads never overwrite a file" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.write_text("/d/report.pdf", "1")?
+        assert free_name("/d", "report.pdf") == "/d/report (1).pdf"
+        std.sys.write_text("/d/report (1).pdf", "2")?
+        assert free_name("/d", "report.pdf") == "/d/report (2).pdf"
+        assert free_name("/d", "new") == "/d/new"
+    }
+}
+
+test "download names cannot escape the folder" {
+    assert safe_name("../../.bashrc") == "_.._.bashrc"
+    assert safe_name("/etc/passwd") == "_etc_passwd"
+    assert safe_name(".hidden") == "hidden"
+    assert safe_name("...") == "download"
+}
