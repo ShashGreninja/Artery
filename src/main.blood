@@ -26,7 +26,7 @@ priv fn read_options(args: Vec<str>) -> Options {
         if a == "--private" { o.private = true; continue }
         if a == "--profile" && i < args.len() { o.profile = args[i].clone(); i += 1; continue }
         if a.starts_with("-") { o.bad = move a; continue }
-        o.urls.push(artery.address.resolve(a))
+        o.urls.push(artery.address.resolve(a, artery.address.engines()[0]))
     }
     o
 }
@@ -35,7 +35,7 @@ priv fn folders(profile: str) -> Folders needs { std.sys.Env, GLib } {
     let downloads = text_of(GLib.special_dir(2))
     let home = std.sys.Env.var("HOME") ?? "/"
     if downloads.is_empty() { downloads = "$home/Downloads" }
-    if !profile.is_empty() { return Folders { data: "$profile/data", cache: "$profile/cache", downloads } }
+    if !profile.is_empty() { return Folders { data: "$profile/data", cache: "$profile/cache", downloads: "$profile/downloads" } }
     let data = std.sys.Env.var("XDG_DATA_HOME") ?? "$home/.local/share"
     let cache = std.sys.Env.var("XDG_CACHE_HOME") ?? "$home/.cache"
     Folders { data: "$data/artery", cache: "$cache/artery", downloads }

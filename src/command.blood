@@ -11,6 +11,7 @@ pub enum Command {
     ZoomIn, ZoomOut, ZoomReset, Fullscreen
     PrivateWindow, Quit
     UseTheme { index: u64 }
+    UseEngine { index: u64 }
 }
 
 /// A palette entry: what it is called, its keys, and what it does.

@@ -4,19 +4,38 @@ namespace artery.address
 /// File endings that look like domains but are far more often search words.
 priv const FILE_ENDINGS: [str; 14] = ["js", "ts", "txt", "html", "css", "json", "cpp", "hpp", "jsx", "tsx", "exe", "blood", "toml", "yaml"]
 
-/// The URL to open for `typed`: the address itself, or a Google search for it.
-pub fn resolve(typed: str) -> str {
+/// A search engine; `prefix` ends where the encoded words begin.
+pub struct Engine { pub name: str, pub prefix: str }
+
+/// Google is the default. The other is there for when Google asks for a captcha.
+pub fn engines() -> Vec<Engine> {
+    let all: Vec<Engine> = [
+        Engine { name: "Google", prefix: "https://www.google.com/search?q=" },
+        Engine { name: "DuckDuckGo", prefix: "https://duckduckgo.com/?q=" },
+    ]
+    all
+}
+
+/// The position of the engine called `name`; Google when there is none.
+pub fn find_engine(name: str) -> u64 {
+    let all = engines()
+    for i in 0..all.len() { if all[i].name == name { return i } }
+    0
+}
+
+/// The URL to open for `typed`: the address itself, or a search for it.
+pub fn resolve(typed: str, engine: Engine) -> str {
     let text = typed.trim().clone()
     if text.is_empty() { return "about:blank" }
     if has_scheme(text) { return text }
     if text.starts_with("/") { return file_url(text) }
-    if !looks_like_host(text) { return search_url(text) }
+    if !looks_like_host(text) { return search_url(text, engine) }
     let host = host_part(text)
     if host == "localhost" || is_ipv4(host) { "http://$text" } else { "https://$text" }
 }
 
-pub fn search_url(words: str) -> str {
-    let url = "https://www.google.com/search?q="
+pub fn search_url(words: str, engine: Engine) -> str {
+    let url = engine.prefix.clone()
     std.url.encode_form(mut url, words)
     url
 }

@@ -50,6 +50,7 @@ pub struct Browser {
     folders: Folders
     settings: artery.store.Settings
     theme: u64
+    engine: u64
     tabs: Vec<Tab>
     /// Position of the tab in front.
     front: u64
@@ -83,8 +84,10 @@ pub fn Browser.new(mailbox: u64, w: Window, private: bool, move folders: Folders
     let bookmarks = artery.store.decode_pages(artery.store.load("${folders.data}/bookmarks"))
     let theme = artery.theme.find(settings.theme)
     w.use_theme(artery.theme.all()[theme])
+    let engine = artery.address.find_engine(settings.engine)
+    w.name_engine(artery.address.engines()[engine].name)
     Browser {
-        mailbox, w, private, folders, settings, theme, tabs: [], front: 0, next_id: 1, closed: [], bookmarks
+        mailbox, w, private, folders, settings, theme, engine, tabs: [], front: 0, next_id: 1, closed: [], bookmarks
         history: [], history_ready: false, items: [], chosen: 0, panel: .Closed, typed: false, find_open: false
         downloads: [], toasts: 0, tabs_changed: false, quitting: false
         session: 0, content: 0, view_settings: 0, filters: 0, filters_ready: false, reload_when_ready: false
@@ -456,9 +459,10 @@ priv fn Browser.suggest(mut b: Browser, mode: PanelMode, query: str) needs { Nat
     let q = std.text.ascii_lower_str(query.trim())
     b.items = []
     if palette { b.suggest_commands(q) } else {
-        let url = artery.address.resolve(query)
-        let search = url.starts_with("https://www.google.com/search?q=")
-        b.items.push(Item { name: query.trim().clone(), detail: if search { "Search Google" } else { "Open" }, choice: .Go { url: move url } })
+        let engine = artery.address.engines()[b.engine]
+        let url = artery.address.resolve(query, engine)
+        let search = url.starts_with(engine.prefix)
+        b.items.push(Item { name: query.trim().clone(), detail: if search { "Search ${engine.name}" } else { "Open" }, choice: .Go { url: move url } })
     }
     let shown: u64 = 0
     for t in b.tabs {
@@ -496,6 +500,13 @@ priv fn Browser.suggest_commands(mut b: Browser, q: str) {
         let name = "Theme: ${themes[i].name}"
         if std.text.ascii_lower_str(name).contains(q) {
             b.items.push(Item { name: move name, detail: if i == b.theme { "In use" } else { "" }, choice: .Do { command: .UseTheme { index: i } } })
+        }
+    }
+    let engines = artery.address.engines()
+    for i in 0..engines.len() {
+        let name = "Search with ${engines[i].name}"
+        if std.text.ascii_lower_str(name).contains(q) {
+            b.items.push(Item { name: move name, detail: if i == b.engine { "In use" } else { "" }, choice: .Do { command: .UseEngine { index: i } } })
         }
     }
     for d in b.downloads {
@@ -637,6 +648,15 @@ pub fn Browser.run(mut b: Browser, command: Command) needs { Native, Machine } {
             b.settings.theme = themes[index].name.clone()
             b.w.use_theme(themes[index])
             for t in b.tabs { if t.view != 0 { b.paint_view(t.view) } }
+            b.save_settings()
+        }
+        .UseEngine { index } => {
+            let engines = artery.address.engines()
+            if index >= engines.len() { return }
+            b.engine = index
+            b.settings.engine = engines[index].name.clone()
+            b.w.name_engine(engines[index].name)
+            b.toast("Searching with ${engines[index].name}")
             b.save_settings()
         }
     }
@@ -829,7 +849,7 @@ priv fn Browser.pressed(mut b: Browser, widget: u64) needs { Native, Machine } {
         let text = entry_text(widget)
         if text.trim().is_empty() { return }
         let at = b.front
-        b.go(at, artery.address.resolve(text))
+        b.go(at, artery.address.resolve(text, artery.address.engines()[b.engine]))
         return
     }
     for i in 0..b.tabs.len() {

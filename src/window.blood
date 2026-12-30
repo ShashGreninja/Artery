@@ -75,7 +75,7 @@ pub fn Window.open(mailbox: u64, private: bool) -> Window needs { Native } {
     Gtk.add_class(bar, c"bar")
     let back = icon_button(c"go-previous-symbolic", c"Back (Alt+Left)", mailbox)
     let reload = icon_button(c"view-refresh-symbolic", c"Reload (Ctrl+R)", mailbox)
-    let address = entry(c"Search Google or enter an address", mailbox)
+    let address = entry(c"", mailbox)
     Gtk.set_size(address, 380, -1)
     Gtk.set_align_down(address, CENTER)
     let tabs = Gtk.box_new(0, 0)
@@ -90,7 +90,7 @@ pub fn Window.open(mailbox: u64, private: bool) -> Window needs { Native } {
     Gtk.window_set_titlebar(window, handle)
 
     let stack = Gtk.stack_new()
-    let search = entry(c"Search Google or enter an address", mailbox)
+    let search = entry(c"", mailbox)
     let start = start_page(search, private)
     let _ = Gtk.stack_add(stack, start)
     let overlay = Gtk.overlay_new()
@@ -220,6 +220,13 @@ pub fn Window.add_tab(w: Window, mailbox: u64) -> TabButton needs { Native } {
     Gtk.add_controller(root, middle)
     Gtk.box_append(w.tabs, root)
     TabButton { root, button, title, sound, close }
+}
+
+/// Names the search engine in both search boxes.
+pub fn Window.name_engine(w: Window, name: str) needs { Native } {
+    let hint = c("Search $name or enter an address")
+    Gtk.entry_set_placeholder(w.address, hint)
+    Gtk.entry_set_placeholder(w.search, hint)
 }
 
 /// Replaces an entry's text without it counting as typing.
