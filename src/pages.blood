@@ -1,0 +1,41 @@
+/// Pages Artery shows when a site cannot be: errors, bad certificates and crashes.
+namespace artery.pages
+
+/// Text made safe to place inside HTML.
+pub fn escape(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+/// `body` is trusted HTML; everything from a site must go through [[escape]] first.
+priv fn page(t: artery.theme.Theme, title: str, body: str) -> str {
+    let s = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>$title</title><style>"
+    s.push("body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.55 system-ui,sans-serif;")
+    s.push("background:${t.ground};color:${t.text}}main{max-width:34rem;padding:2rem}h1{font-weight:400;font-size:1.7rem;margin:0 0 .6rem}")
+    s.push("h1::before{content:'';display:block;width:46px;height:2px;background:${t.pulse};margin-bottom:1.4rem}")
+    s.push("p{margin:.6rem 0}small,code{color:${t.quiet};overflow-wrap:anywhere}a{color:${t.on_pulse};background:${t.pulse};")
+    s.push("display:inline-block;margin-top:1rem;padding:.5rem 1.1rem;border-radius:8px;text-decoration:none}</style><main>")
+    s.push(body)
+    s.push("</main>")
+    s
+}
+
+pub fn failed(t: artery.theme.Theme, url: str, reason: str) -> str {
+    let site = escape(artery.address.host(url))
+    let body = "<h1>Can’t reach $site</h1><p>Check the address and your connection, then try again.</p><p><small>${escape(reason)}</small></p>"
+    body.push("<a href=\"${escape(url)}\">Try again</a>")
+    page(t, "Can’t reach $site", body)
+}
+
+/// There is deliberately no way past this page.
+pub fn untrusted(t: artery.theme.Theme, url: str) -> str {
+    let site = escape(artery.address.host(url))
+    let body = "<h1>This connection isn’t private</h1><p>The certificate for <code>$site</code> can’t be trusted. "
+    body.push("Someone may be intercepting the connection, or the site may be set up incorrectly.</p><p>Artery stopped before sending anything.</p>")
+    page(t, "Connection isn’t private", body)
+}
+
+pub fn crashed(t: artery.theme.Theme, url: str) -> str {
+    let body = "<h1>This page stopped working</h1><p>Your other tabs are fine.</p><p><small>${escape(url)}</small></p>"
+    body.push("<a href=\"${escape(url)}\">Reload the page</a>")
+    page(t, "Page stopped working", body)
+}

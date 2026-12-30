@@ -1,0 +1,9 @@
+namespace artery.pages
+
+test "error pages cannot be used to run a script" {
+    let themes = artery.theme.all()
+    let url = "https://a.test/\"><script>alert(1)</script>"
+    for html in [failed(themes[0], url, "<img onerror=x>"), crashed(themes[0], url), untrusted(themes[0], url)] {
+        assert !html.contains("<script") && !html.contains("<img")
+    }
+}
