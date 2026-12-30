@@ -96,9 +96,12 @@ pub fn decode_settings(text: str) -> Settings {
     s
 }
 
-/// The text of the file at `path`, or nothing when it is missing or unreadable.
-pub fn load(path: str) -> str needs { std.sys.Fs } {
-    std.sys.Fs.read_text(path) catch { _ => "" }
+/// The text of the file at `path`; empty when there is none yet.
+pub fn load(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => ""
+        std.sys.IoError { .. } | std.Malformed { .. } => { std.sys.Stdio.eprintln("artery: could not read $path"); "" }
+    }
 }
 
 /// Replaces a file in one step, so a crash never leaves half of it.
