@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Artery
+GenericName=Web Browser
+Comment=A small, fast, keyboard-first browser
+Exec=@BIN@ %U
+Icon=local.artery.Browser
+Terminal=false
+Categories=Network;WebBrowser;
+StartupNotify=true
+StartupWMClass=local.artery.Browser
+Actions=private;
+
+[Desktop Action private]
+Name=New private window
+Exec=@BIN@ --private
