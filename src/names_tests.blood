@@ -1,0 +1,80 @@
+namespace artery.names
+
+priv fn page(lines: Vec<(str, str, str)>) -> Vec<Target> {
+    let answer = ""
+    let id: u64 = 0
+    for l in lines { id += 1; answer.push("$id\t${l.0}\t${l.1}\t\t${l.2}\t${l.2}\n") }
+    read(answer)
+}
+
+priv fn names(targets: Vec<Target>) -> str { let out = ""; for t in targets { out.push("${t.name};") }; out }
+
+test "names match at the start of any word, whatever the case" {
+    let p = page([("0\t0\t80\t20", "bs", "Save changes"), ("0\t40\t80\t20", "ls", "Checkout"), ("0\t80\t80\t20", "bs", "Search"), ("0\t120\t80\t20", "bs", "Don't save")])
+    assert names(matching(p, "ch")) == "Save changes;Checkout;"
+    assert names(matching(p, "SAVE")) == "Save changes;Don't save;"
+    assert names(matching(p, "save ch")) == "Save changes;"
+    assert names(matching(p, "dont")) == "Don't save;"
+    assert matching(p, "ave").is_empty() && matching(p, "?!").is_empty()
+}
+
+test "the closest name wins, then buttons before links" {
+    let p = page([("0\t0\t80\t20", "ls", "Done"), ("0\t40\t80\t20", "bs", "Not done"), ("0\t80\t80\t20", "bs", "Done"), ("0\t120\t80\t20", "bs", "Done and close")])
+    assert best(matching(p, "done"), "done") == 3
+    assert best(matching(p, "don"), "don") == 3 || best(matching(p, "don"), "don") == 4
+    assert best(matching(p, "not"), "not") == 2
+}
+
+test "what is on screen comes before what is not" {
+    let p = page([("0\t-900\t80\t20", "b", "Done"), ("0\t40\t80\t20", "ls", "Done reading"), ("0\t4000\t80\t20", "b", "Finish")])
+    assert best(matching(p, "done"), "done") == 2
+    assert best(matching(p, "fin"), "fin") == 3
+}
+
+test "nothing risky is highlighted for you" {
+    let p = page([("0\t0\t80\t20", "bs2", "Delete account"), ("0\t40\t80\t20", "bs", "Cancel"), ("0\t80\t80\t20", "bs1", "Continue"), ("0\t120\t80\t20", "ls", "Payment help"), ("0\t160\t80\t20", "bs", "Pay now")])
+    assert best(matching(p, ""), "") == 3
+    assert best(matching(p, "pay"), "pay") == 4
+    assert best(matching(p, "pay n"), "pay n") == 5
+    let only = page([("0\t0\t80\t20", "bs2", "Buy"), ("0\t40\t80\t20", "fs", "Email")])
+    assert best(matching(only, ""), "") == 0
+}
+
+test "the form you are in goes first" {
+    let p = page([("0\t0\t80\t20", "bs", "Menu"), ("0\t40\t80\t20", "bs1", "Search"), ("0\t80\t80\t20", "bs2", "Send")])
+    assert best(matching(p, ""), "") == 3
+}
+
+test "links are offered only when there is nothing else to press" {
+    let mixed = page([("0\t0\t80\t20", "ls", "Home"), ("0\t40\t80\t20", "bs", "OK"), ("0\t90\t80\t20", "b", "Below")])
+    assert names(matching(mixed, "")) == "OK;"
+    assert names(matching(page([("0\t0\t80\t20", "ls", "Home")]), "")) == "Home;"
+}
+
+test "arrows go where they point" {
+    // Two rows of two, then one far below.
+    let p = page([("0\t0\t80\t20", "bs", "a"), ("100\t4\t80\t20", "bs", "b"), ("0\t40\t80\t20", "bs", "c"), ("100\t40\t80\t20", "bs", "d"), ("50\t3000\t80\t20", "b", "e")])
+    assert beside(p, 1, .Right) == 2 && beside(p, 2, .Left) == 1
+    assert beside(p, 1, .Down) == 3 && beside(p, 2, .Down) == 4 && beside(p, 4, .Up) == 2
+    assert beside(p, 3, .Down) == 5 && beside(p, 5, .Down) == 5 && beside(p, 1, .Up) == 1 && beside(p, 1, .Left) == 1
+    assert beside(p, 99, .Down) == 1 && beside([], 1, .Down) == 0
+}
+
+test "Tab reaches every match and goes round" {
+    let p = page([("0\t0\t80\t20", "bs", "a"), ("0\t0\t80\t20", "bs", "b"), ("0\t0\t80\t20", "bs", "c")])
+    assert after(p, 1, false) == 2 && after(p, 3, false) == 1 && after(p, 1, true) == 3
+    assert after(p, 0, false) == 1 && after(p, 0, true) == 3 && after([], 1, false) == 0
+}
+
+test "a broken answer gives nothing" {
+    assert read("").is_empty() && read("1\t2\t3").is_empty() && read("x\t0\t0\t1\t1\tb\t\ta\ta").is_empty()
+}
+
+test "names are compared without punctuation" {
+    assert plain("  Don’t  save… (now)!") == "dont save… now"
+    assert plain("Sign\u{a0}in") == "sign in" && plain("Café-Menü") == "café menü" && plain("×") == "×" && plain("--") == ""
+}
+
+test "long names are cut between letters" {
+    assert short("Größe", 3) == "Grö…" && short("Done", 4) == "Done" && short("", 4) == ""
+}

@@ -1,0 +1,170 @@
+/// Pressing things by name, for Ctrl+Space: which targets match what was typed, which one to
+/// highlight, and where the arrow keys lead. [[artery.page]] finds the targets themselves.
+namespace artery.names
+
+/// Names like these are never highlighted before you have typed, and come last among matches.
+priv const RISKY: [str; 22] = [
+    "delete", "remove", "erase", "destroy", "discard", "reset", "clear", "pay", "buy", "purchase", "order"
+    "subscribe", "unsubscribe", "transfer", "donate", "deactivate", "terminate", "revoke", "uninstall", "block", "report", "leave"
+]
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Button, Field, Choice, Link }
+
+@derive(Copy, Eq, Show)
+pub enum Way { Left, Right, Up, Down }
+
+@derive(Eq, Show)
+pub struct Target {
+    /// Stays with the same element for as long as the search is open.
+    pub id: u64
+    pub left: f64
+    pub top: f64
+    pub width: f64
+    pub height: f64
+    pub kind: Kind
+    /// On screen now, with nothing in front of it.
+    pub seen: bool
+    /// The link asks for a window of its own.
+    pub blank: bool
+    /// How surely this is what Enter should press before anything is typed: 2 sends the form
+    /// the cursor is in, 1 sends some other form.
+    pub main: u64
+    pub url: str
+    pub name: str
+    /// The name in small letters with its punctuation gone.
+    pub plain: str
+}
+
+/// Reads the page library's answer: a line for each target, in the order of the page.
+pub fn read(answer: str) -> Vec<Target> {
+    let found: Vec<Target> = []
+    for line in answer.split("\n") {
+        let p = [x.clone() for x in line.split("\t")]
+        if p.len() != 9 { continue }
+        let id = std.num.parse_u64(p[0]) catch { _ => continue }
+        let left = std.num.parse_f64(p[1]) catch { std.Malformed { .. } => continue }
+        let top = std.num.parse_f64(p[2]) catch { std.Malformed { .. } => continue }
+        let width = std.num.parse_f64(p[3]) catch { std.Malformed { .. } => continue }
+        let height = std.num.parse_f64(p[4]) catch { std.Malformed { .. } => continue }
+        let kind = if p[5].contains("l") { Kind.Link } else if p[5].contains("f") { Kind.Field } else if p[5].contains("c") { Kind.Choice } else { Kind.Button }
+        let main: u64 = if p[5].contains("2") { 2 } else if p[5].contains("1") { 1 } else { 0 }
+        found.push(Target { id, left, top, width, height, kind, seen: p[5].contains("s"), blank: p[5].contains("n"), main, url: p[6].clone(), name: p[7].clone(), plain: plain(p[8]) })
+    }
+    found
+}
+
+/// Small letters, with everything but letters and digits turned into single spaces.
+pub fn plain(text: str) -> str {
+    // Curly apostrophes and hard spaces are common in names, and nobody types them.
+    let small = std.text.ascii_lower_str(text.replace("’", "").replace("\u{a0}", " "))
+    let out = ""
+    let gap = false
+    let i: u64 = 0
+    while i < small.len() {
+        let start = i
+        // Bytes above 127 are parts of letters such as é, and stay together.
+        while i < small.len() && small.byte(i) > 127 { i += 1 }
+        let b = if i == start { small.byte(i) } else { 'a' }
+        if i == start { i += 1 }
+        if b >= 'a' && b <= 'z' || b >= '0' && b <= '9' {
+            if gap && !out.is_empty() { out.push(" ") }
+            gap = false
+            out.push(small[start..i])
+        } else if b != '\'' { gap = true }
+    }
+    out
+}
+
+/// At most `most` letters of a name.
+pub fn short(name: str, most: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    for letter in std.text.chars(name) {
+        if n == most { out.push("…"); break }
+        std.text.push_char(mut out, letter)
+        n += 1
+    }
+    out
+}
+
+pub fn is_risky(t: Target) -> bool {
+    for word in t.plain.split(" ") { for r in RISKY { if word == r { return true } } }
+    false
+}
+
+/// How well a name fits: 0 is the whole name, 1 its start, 2 the start of a later word.
+pub fn fit(name: str, typed: str) -> Option<u64> {
+    if typed.is_empty() { return .None }
+    if name == typed { return .Some(0) }
+    if name.starts_with(typed) { return .Some(1) }
+    if name.contains(" $typed") { return .Some(2) }
+    .None
+}
+
+/// The targets that `typed` could mean, in the order of the page. Before anything is typed
+/// these are the buttons and boxes on screen, or the links when there is nothing else.
+pub fn matching(all: Vec<Target>, typed: str) -> Vec<Target> {
+    let wanted = plain(typed)
+    if wanted.is_empty() {
+        if !typed.trim().is_empty() { return [] }
+        let buttons = [t.clone() for t in all if t.seen && t.kind != .Link]
+        return if buttons.is_empty() { [t.clone() for t in all if t.seen] } else { buttons }
+    }
+    [t.clone() for t in all if fit(t.plain, wanted).is_some()]
+}
+
+/// Which of the matches to highlight first; 0 when none should be.
+pub fn best(matches: Vec<Target>, typed: str) -> u64 {
+    let wanted = plain(typed)
+    let winner: u64 = 0
+    let lowest: u64 = 1000000
+    for t in matches {
+        let cost: u64 = 0
+        if wanted.is_empty() {
+            if t.kind != .Button || is_risky(t) || t.name.is_empty() { continue }
+            cost = 2 - t.main
+        } else {
+            let kind: u64 = match t.kind { .Button => 0, .Field | .Choice => 1, .Link => 2 }
+            cost = (if t.seen { 0 } else { 1000 }) + (if is_risky(t) { 100 } else { 0 }) + (fit(t.plain, wanted) ?? 3) * 10 + kind
+        }
+        if cost < lowest { lowest = cost; winner = t.id }
+    }
+    winner
+}
+
+/// The match an arrow key leads to from `from`; `from` itself when there is none that way.
+pub fn beside(matches: Vec<Target>, from: u64, way: Way) -> u64 {
+    let at = match find(matches, from) { .Some(t) => t, .None => return if matches.is_empty() { 0 } else { matches[0].id } }
+    let x = at.left + at.width / 2.0
+    let y = at.top + at.height / 2.0
+    let winner = from
+    let lowest = 1.0e12
+    for t in matches {
+        if t.id == from { continue }
+        let across = t.left + t.width / 2.0 - x
+        let down = t.top + t.height / 2.0 - y
+        let (ahead, aside, own, other) = match way {
+            .Left => (0.0 - across, down, at.width, t.width), .Right => (across, down, at.width, t.width)
+            .Up => (0.0 - down, across, at.height, t.height), .Down => (down, across, at.height, t.height)
+        }
+        // A neighbour in the same row is not "below", even when it sits a little lower.
+        if ahead <= std.num.max(std.num.min(own, other) / 2.0, 3.0) { continue }
+        let cost = ahead + 3.0 * std.num.max(aside, 0.0 - aside)
+        if cost < lowest { lowest = cost; winner = t.id }
+    }
+    winner
+}
+
+/// The next match in the order of the page, or the one before it, going round at the ends.
+pub fn after(matches: Vec<Target>, from: u64, back: bool) -> u64 {
+    let n = matches.len()
+    if n == 0 { return 0 }
+    for i in 0..n { if matches[i].id == from { return matches[(i + (if back { n - 1 } else { 1 })) % n].id } }
+    if back { matches[n - 1].id } else { matches[0].id }
+}
+
+pub fn find(targets: Vec<Target>, id: u64) -> Option<Target> {
+    for t in targets { if t.id == id { return .Some(t.clone()) } }
+    .None
+}
