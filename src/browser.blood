@@ -81,6 +81,8 @@ pub struct Browser {
     /// The page floating over the front tab; its `view` is 0 when there is none.
     peek: Peek
     peek_broken: bool
+    /// An empty page that has WebKit up and running before the first real one; 0 when there is none.
+    warm_view: u64
     /// When the spare graphics chip was last woken, in seconds.
     chip_woken: u64
     /// Labels on links, the layer they sit on (0 when they are away) and the page they are for.
@@ -115,7 +117,7 @@ pub fn Browser.new(mailbox: u64, w: Window, private: bool, move folders: Folders
     Browser {
         mailbox, w, private, folders, settings, theme, engine, tabs: [], front: 0, next_id: 1, closed: [], bookmarks
         history: [], history_ready: false, items: [], chosen: 0, panel: .Closed, typed: false, find_open: false
-        downloads: [], toasts: 0, peek: NO_PEEK, peek_broken: false, chip_woken: 0, hints: [], hint_layer: 0, hint_view: 0, hint_typed: "", hint_behind: false, track, playing: false, tabs_changed: false, quitting: false
+        downloads: [], toasts: 0, peek: NO_PEEK, peek_broken: false, warm_view: 0, chip_woken: 0, hints: [], hint_layer: 0, hint_view: 0, hint_typed: "", hint_behind: false, track, playing: false, tabs_changed: false, quitting: false
         session: 0, content: 0, view_settings: 0, filters: 0, filters_ready: false, reload_when_ready: false
     }
 }
@@ -290,6 +292,22 @@ pub fn Browser.wake_chip(mut b: Browser) needs { Native, Machine } {
     b.chip_woken = seconds()
     let file = artery.graphics.sleeper(artery.graphics.chips())
     if !file.is_empty() { GLib.file_load(GLib.file_for_path(c(file)), 0, Calls.chip_awake().raw(), b.mailbox) }
+}
+
+/// Starts WebKit while the first address is still being typed.
+priv fn Browser.warm_up(mut b: Browser) needs { Native } {
+    if b.session != 0 { return }
+    b.start_web()
+    b.warm_view = GLib.ref_sink(new_view(0, b.session, b.content, b.view_settings))
+    Web.view_load(b.warm_view, c"about:blank")
+}
+
+/// The first real page has its own process by now.
+priv fn Browser.cool_down(mut b: Browser) needs { Native } {
+    if b.warm_view == 0 { return }
+    Web.view_end_process(b.warm_view)
+    GLib.unref(b.warm_view)
+    b.warm_view = 0
 }
 
 pub fn Browser.has_page_waiting(b: Browser) -> bool { !b.tabs[b.front].url.is_empty() }
@@ -1152,6 +1170,7 @@ pub fn Browser.handle(mut b: Browser, move event: Event) needs { Native, Machine
         .HintsLeft => b.close_hints()
         .Loaded { view, stage } => if b.tab_with_view(view) is .Some(at) {
             if stage == 0 { b.close_hints() }
+            if stage == 3 { b.cool_down() }
             // A link on an error page leads back to real pages.
             if stage == 0 {
                 if b.tabs[at].explaining { b.tabs[at].explaining = false } else {
@@ -1303,7 +1322,7 @@ priv fn Browser.pressed(mut b: Browser, widget: u64) needs { Native, Machine } {
 }
 
 priv fn Browser.edited(mut b: Browser, entry: u64) needs { Native, Machine } {
-    if entry != b.w.find_entry { b.wake_chip() }
+    if (entry == b.w.search || entry == b.w.address) && !entry_text(entry).is_empty() { b.wake_chip(); b.warm_up() }
     if entry == b.w.find_entry { b.find_text(); return }
     let text = entry_text(entry)
     if entry == b.w.panel_entry { b.suggest(.Palette, text); return }
