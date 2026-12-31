@@ -3,9 +3,13 @@
 A small, fast, keyboard-first web browser for Linux, written in [Blood](https://github.com/anomalyco/blood).
 
 Artery itself is the window, tabs, address bar, themes, blocking, history and
-downloads: one program of about 0.6 MB, with no C and no JavaScript of its own. Pages are
+downloads: about 1 MB in all, with no C and no JavaScript of its own. Pages are
 drawn by WebKitGTK, the system's copy of the engine behind Safari. That is why YouTube and
 modern sites work, and also why a page's own scripts run at WebKit's speed, not Artery's.
+
+![Link labels on a Wikipedia page](share/media/labels.png)
+
+[Watch a 34-second demo](share/media/demo.mp4). A small bot plays the game in it.
 
 See [BENCHMARKS.md](BENCHMARKS.md) for how it compares with Chrome, Firefox and Servo,
 including where it loses.
@@ -16,7 +20,7 @@ On Fedora, install the libraries, then [Blood](https://github.com/anomalyco/bloo
 
 ```sh
 sudo dnf install webkitgtk6.0-devel gtk4-devel clang lld
-blood build artery.main -o build/artery
+./build.sh
 ./install.sh            # for your user only; "./install.sh remove" undoes it
 ```
 
@@ -33,8 +37,26 @@ artery [--private] [--profile DIR] [ADDRESS...]
 Type in the address bar to search or go somewhere. **Ctrl+K** opens the palette, which lists
 every command, theme, open tab and bookmark.
 
+**Shortcuts for sites** start with a slash: `/yt cats` searches YouTube and `/w blood` Wikipedia. There are also
+`/gh`, `/maps`, `/r`, `/so`, `/mdn`, `/hn`, `/imdb`, `/g` and `/ddg`; type `/` to see them.
+
+**Quick answers** appear as you type: `18*24`, `15% of 80`, `5 km in miles`, `time in tokyo`. Enter copies
+the answer. They are worked out on your computer; nothing is sent anywhere.
+
+**Peek:** Shift+click a link to look at it over the current page. Escape closes it, and Enter keeps it as a tab.
+
+**Link labels:** Ctrl+J puts letters on everything you can click in the page. Type them to click it.
+Ctrl+Shift+J opens the link in a background tab instead.
+
+**Reader:** Ctrl+E shows just the article, in your theme. Zoom and "Reader: wider lines" in the palette are remembered.
+
+**The runner:** press Space in the empty search box, or on a page that could not load. Space jumps, Down ducks.
+
 | Keys | |
 | --- | --- |
+| Ctrl+J, Ctrl+Shift+J | Label links, to open here or in the background |
+| Ctrl+E | Reader |
+| Shift+click | Peek at a link |
 | Ctrl+K | Command palette |
 | Ctrl+L | Search or enter address |
 | Ctrl+T, Ctrl+W, Ctrl+Shift+T | New, close, reopen tab |
@@ -61,14 +83,17 @@ that playback stays reliable, which means its ads stay too.
 is put to sleep to free its memory, unless it is playing something; it reloads when you return.
 
 Settings live in `~/.local/share/artery/settings`, one per line, a tab between name and value:
-`theme`, `search` (Google or DuckDuckGo), `sleep` (minutes, 0 for never) and `allow` (a site
-where blocking is off).
+`theme`, `search` (Google or DuckDuckGo), `sleep` (minutes, 0 for never), `allow` (a site
+where blocking is off), `reader-width`, `reader-size` and `shortcut`. A shortcut is a word, a space and an address, with `%s`
+where the words go: `shortcut<tab>nix https://search.nixos.org/packages?query=%s`.
 
 ## Known limits
 
 - **Google may ask for a captcha before showing results.** It does this to WebKitGTK browsers on some
   connections, with or without Artery's own settings. If it keeps happening, choose
   "Search with DuckDuckGo" in the palette.
+- The reader works from the HTML a page arrives with, so it finds nothing on pages that build their text with scripts.
+- Link labels do not reach inside frames.
 - No extensions, password manager, sync or picture-in-picture.
 - Sites using DRM, such as Netflix, are not expected to play.
 - On laptops with a second, sleeping graphics chip, WebKit wakes it when the first page opens,
@@ -87,11 +112,14 @@ where blocking is off).
 | `src/browser.blood` | What the browser does: tabs, loading, commands |
 | `src/window.blood` | The window and its widgets |
 | `src/events.blood` | Callbacks from GTK and WebKit, turned into events |
+| `src/page.blood` | The library WebKit loads beside each page, which finds links for Ctrl+J |
+| `src/reader.blood` | Finds the article in a page and rebuilds it safely |
+| `src/runner.blood`, `track.blood` | The game: its rules, and drawing it |
 | `src/native.blood` | The GTK, GLib and WebKit functions Artery calls |
-| `src/address.blood`, `command.blood`, `theme.blood`, `blocker.blood`, `pages.blood`, `store.blood` | Plain logic, tested without a window |
+| `src/address.blood`, `answers.blood`, `hints.blood`, `command.blood`, `theme.blood`, `blocker.blood`, `pages.blood`, `store.blood` | Plain logic, tested without a window |
 
 Callbacks only post events. The main loop takes them one at a time and hands each to the browser,
-so state changes in one place.
+so state changes in one place. The one exception is the game, whose keys and drawing act at once.
 
 ## Tests
 
@@ -100,3 +128,7 @@ blood test                     # logic
 python3 tools/testbed.py serve &    # a private display, so nothing appears on yours
 python3 tools/ui_test.py       # drives the real browser against a local web server
 ```
+
+## Licence
+
+[MIT](LICENSE)

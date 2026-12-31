@@ -4,21 +4,21 @@ Measured on 30 and 31 December 2026. Lower is better everywhere. **Bold** is the
 
 | | Artery | Chrome 159 | Firefox 162 | Servo 0.9.0 |
 | --- | ---: | ---: | ---: | ---: |
-| Launch to first pixels, empty window | 172 ms | 427 ms | 775 ms | **87 ms** |
-| Launch to a loaded local page | 530 ms | 324 ms | 1080 ms | **124 ms** |
+| Launch to first pixels, empty window | 165 ms | 432 ms | 780 ms | **80 ms** |
+| Launch to a loaded local page | 526 ms | 337 ms | 1099 ms | **132 ms** |
 | The same, spare graphics chip asleep | 1739 ms | 1598 ms | 1090 ms | **131 ms** |
-| Each page over a chain of 20 | **18 ms** | 34 ms | 34 ms | 51 ms |
+| Each page over a chain of 20 | **18 ms** | 32 ms | 35 ms | 51 ms |
 | JavaScript: loops, sorting, maps | 350 ms | 454 ms | 277 ms | **264 ms** |
 | JavaScript: rebuilding and measuring a page | 171 ms | **69 ms** | 77 ms | 214 ms |
-| Memory, empty window | **53 MB** | 319 MB | 752 MB | 102 MB |
-| Memory, five tabs loaded | 418 MB | **406 MB** | 816 MB | not possible |
-| Size on disk | **0.6 MB** | 462 MB | 351 MB | 131 MB |
+| Memory, empty window | **57 MB** | 448 MB | 755 MB | 105 MB |
+| Memory, five tabs loaded | **426 MB** | 514 MB | 811 MB | not possible |
+| Size on disk | **1.0 MB** | 462 MB | 351 MB | 131 MB |
 
 ## Where Artery wins
 
 - **Moving between pages**, against all three. Read the caveat below.
 - **Memory with an empty window.** The start page is drawn natively, so no web engine runs until you go somewhere.
-- **Startup**, 2.5 times as fast as Chrome and 4.5 times as fast as Firefox.
+- **Startup**, 2.6 times as fast as Chrome and 4.7 times as fast as Firefox.
 - **Size**, with an asterisk: Artery uses the system's WebKitGTK, about 123 MB, which other apps can share.
 
 ## Where it loses
@@ -27,9 +27,20 @@ Measured on 30 and 31 December 2026. Lower is better everywhere. **Bold** is the
   a full browser, but the numbers are what they are.
 - **Chrome opens a first page faster.** Most of Artery's time there is WebKit starting its separate, sandboxed processes. Starting them
   before the window was drawn gained nothing (445 against 448 ms) and delayed the window by 130 ms, so that was dropped.
-- **Chrome uses slightly less memory with five tabs of the same site.** WebKit gives each tab its own process. Artery puts unused tabs to sleep
+- **Memory with five tabs is too close to call against Chrome.** Chrome used 406 MB in one session and 514 MB in the next, for reasons not found, against 418 and 426 MB for Artery. Its empty window went from 319 to 448 MB too. WebKit gives each tab its own process. Artery puts unused tabs to sleep
   after 20 minutes, which this test does not show.
 - **Page-changing JavaScript** runs at 2.5 times Chrome's time. That is WebKit's speed; nothing in Artery can change it.
+
+## What the later features cost
+
+The runner, reader, link labels, Peek, shortcuts and answers were added after the first round of measurements. Against the build before them:
+
+- **Launch:** no difference beyond the spread between runs.
+- **Memory with an empty window:** 57.3 MB against 55.7 MB.
+- **The library that finds links:** 202.0 MB with one page open, against 201.6 MB without it. Page launch took 447 ms, between the 440 and 457 ms of
+  two identical copies without it.
+
+The JavaScript rows, the sleeping-chip row and the blocking table are from the first round.
 
 ## Blocking on and off
 

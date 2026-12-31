@@ -230,7 +230,7 @@ if __name__ == "__main__":
         elif what == "script": measure("script", script_ms, runs, ["compute", "layout"])
         elif what == "memory": measure("memory", memory_mb, runs, ["empty", "five tabs"])
         elif what == "size":
-            sizes = {"artery": os.path.getsize(HERE + "/../build/artery") / 1048576, "chrome": folder_mb("/opt/google/chrome"), "firefox": folder_mb("/usr/lib64/firefox")}
+            sizes = {"artery": (os.path.getsize(HERE + "/../build/artery") + os.path.getsize(HERE + "/../build/pages/libartery-page.so")) / 1048576, "chrome": folder_mb("/opt/google/chrome"), "firefox": folder_mb("/usr/lib64/firefox")}
             if SERVO: sizes["servo"] = folder_mb(HERE + "/rivals/servo")
             sizes["system WebKitGTK, used by artery"] = sum(os.path.getsize(os.path.realpath(f)) for f in ("/usr/lib64/libwebkitgtk-6.0.so.4", "/usr/lib64/libjavascriptcoregtk-6.0.so.1")) / 1048576 + folder_mb("/usr/libexec/webkitgtk-6.0")
             for k, v in sizes.items(): print(f"{k:36} {v:8.1f} MB")
