@@ -1,0 +1,174 @@
+/// The rules of the runner: a red blood cell racing along an artery. Nothing here draws,
+/// so tests can play whole games. Lengths are in points, `y` is height above the wall.
+namespace artery.runner
+
+pub const WIDTH: f64 = 640.0
+pub const HEIGHT: f64 = 170.0
+/// Left edge of the cell, which stays put while the artery moves.
+pub const CELL_X: f64 = 48.0
+pub const CELL_WIDTH: f64 = 26.0
+pub const STANDING: f64 = 34.0
+pub const DUCKING: f64 = 20.0
+pub const START_SPEED: f64 = 330.0
+pub const TOP_SPEED: f64 = 760.0
+
+priv const GAIN: f64 = 6.5
+priv const GRAVITY: f64 = 2250.0
+priv const JUMP: f64 = 630.0
+/// Letting go of the key early ends the climb at this speed, for a shorter hop.
+priv const HOP: f64 = 260.0
+priv const STEP: f64 = 0.004
+/// How far each hit box is drawn in, so a near miss feels like one.
+priv const MERCY: f64 = 4.0
+/// Points before viruses appear.
+priv const VIRUSES_FROM: f64 = 120.0
+/// Seconds after a crash before a key press starts again, so mashing does not.
+priv const REST: f64 = 0.45
+
+@derive(Copy, Eq, Show)
+pub enum Phase { Waiting, Running, Over }
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Clot, TallClot, Clump, Virus }
+
+@derive(Copy)
+pub struct Obstacle { pub kind: Kind, pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
+
+pub struct Runner {
+    pub phase: Phase
+    pub y: f64
+    pub rise: f64
+    pub ducking: bool
+    pub speed: f64
+    pub distance: f64
+    /// Seconds in this phase, for animation.
+    pub age: f64
+    /// Heartbeats so far; the fraction is how far into a beat we are.
+    pub beats: f64
+    /// How squashed the cell is after landing, from 1 down to 0.
+    pub squash: f64
+    pub best: u64
+    pub obstacles: Vec<Obstacle>
+    /// Distance until the next obstacle appears.
+    priv gap: f64
+    priv seed: u64
+}
+
+pub fn Runner.new(seed: u64) -> Runner {
+    Runner {
+        phase: .Waiting, y: 0.0, rise: 0.0, ducking: false, speed: START_SPEED, distance: 0.0, age: 0.0, beats: 0.0
+        squash: 0.0, best: 0, obstacles: [], gap: WIDTH, seed: seed | 1
+    }
+}
+
+pub fn Runner.score(r: Runner) -> u64 { (r.distance * 0.025).to_u64() }
+
+pub fn Runner.height(r: Runner) -> f64 { if r.ducking && r.y == 0.0 { DUCKING } else { STANDING } }
+
+/// The one button: starts, jumps, or starts again.
+pub fn Runner.press(mut r: Runner) {
+    match r.phase {
+        .Waiting => r.begin()
+        .Over => if r.age > REST { r.begin() }
+        .Running => if r.y == 0.0 && r.rise == 0.0 { r.rise = JUMP + r.speed * 0.05; r.ducking = false }
+    }
+}
+
+pub fn Runner.release(mut r: Runner) { if r.rise > HOP { r.rise = HOP } }
+
+pub fn Runner.duck(mut r: Runner, on: bool) { r.ducking = on && r.phase == .Running }
+
+priv fn Runner.begin(mut r: Runner) {
+    r.phase = .Running
+    r.y = 0.0
+    // The first press is already a jump, so the game answers at once.
+    r.rise = JUMP
+    r.ducking = false
+    r.speed = START_SPEED
+    r.distance = 0.0
+    r.age = 0.0
+    r.squash = 0.0
+    r.obstacles = []
+    r.gap = WIDTH * 0.6
+}
+
+/// Back to standing still.
+pub fn Runner.rest(mut r: Runner) {
+    r.phase = .Waiting
+    r.y = 0.0
+    r.rise = 0.0
+    r.ducking = false
+    r.age = 0.0
+    r.beats = 0.0
+    r.squash = 0.0
+    r.obstacles = []
+}
+
+/// Moves the game on by `elapsed` seconds. Small fixed steps make it play the same on any screen.
+pub fn Runner.advance(mut r: Runner, elapsed: f64) {
+    // After a hiccup the game waits rather than jumping ahead.
+    let left = std.num.min(elapsed, 0.05)
+    while left > 0.0 {
+        let dt = std.num.min(left, STEP)
+        left -= dt
+        r.age += dt
+        if r.phase == .Running { r.step(dt) }
+    }
+}
+
+priv fn Runner.step(mut r: Runner, dt: f64) {
+    r.speed = std.num.min(r.speed + GAIN * dt, TOP_SPEED)
+    let moved = r.speed * dt
+    r.distance += moved
+    // From 66 beats a minute to about 150 at full speed.
+    r.beats += dt * r.speed / 300.0
+    r.squash = std.num.max(r.squash - dt * 7.0, 0.0)
+    if r.y > 0.0 || r.rise > 0.0 {
+        // Holding Down in the air drops faster.
+        r.rise -= GRAVITY * (if r.ducking { 2.6 } else { 1.0 }) * dt
+        r.y += r.rise * dt
+        if r.y <= 0.0 { r.y = 0.0; r.rise = 0.0; r.squash = 1.0 }
+    }
+    for i in 0..r.obstacles.len() { r.obstacles[i].x -= moved }
+    r.obstacles.retain { o => o.x + o.width > 0.0 - 20.0 }
+    r.gap -= moved
+    if r.gap <= 0.0 { r.add_obstacle() }
+    let hit = false
+    for o in r.obstacles { if r.touches(o) { hit = true } }
+    if hit {
+        r.phase = .Over
+        r.age = 0.0
+        r.best = std.num.max(r.best, r.score())
+    }
+}
+
+pub fn Runner.touches(r: Runner, o: Obstacle) -> bool {
+    let across = CELL_X + CELL_WIDTH - MERCY > o.x + MERCY && CELL_X + MERCY < o.x + o.width - MERCY
+    across && r.y + MERCY < o.y + o.height - MERCY && r.y + r.height() - MERCY > o.y + MERCY
+}
+
+priv fn Runner.add_obstacle(mut r: Runner) {
+    let points = r.distance * 0.025
+    let pick = r.random()
+    let kind: Kind = if points > VIRUSES_FROM && pick < 0.28 { .Virus } else if pick < 0.55 { .Clot } else if pick < 0.8 || points < 60.0 { .TallClot } else { .Clump }
+    let o = match kind {
+        .Clot => Obstacle { kind, x: WIDTH, y: 0.0, width: 30.0, height: 29.0 }
+        .TallClot => Obstacle { kind, x: WIDTH, y: 0.0, width: 32.0, height: 42.0 }
+        .Clump => Obstacle { kind, x: WIDTH, y: 0.0, width: 62.0, height: 29.0 }
+        // Low ones are jumped, middle ones ducked, and high ones are there to tempt you into jumping.
+        .Virus => {
+            let where = r.random()
+            Obstacle { kind, x: WIDTH, y: if where < 0.3 { 4.0 } else if where < 0.75 { 24.0 } else { 52.0 }, width: 30.0, height: 28.0 }
+        }
+    }
+    // Always enough time to land and jump again, and more often than not a little extra.
+    r.gap = o.width + r.speed * (0.82 + r.random() * 0.95)
+    r.obstacles.push(o)
+}
+
+/// A number from 0 up to 1.
+priv fn Runner.random(mut r: Runner) -> f64 {
+    r.seed = (r.seed * 48271) % 2147483647
+    if r.seed == 0 { r.seed = 1 }
+    r.seed.to_f64() / 2147483647.0
+}

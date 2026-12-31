@@ -1,0 +1,74 @@
+namespace artery.runner
+
+/// Plays like a careful person: jumps or ducks when the next obstacle is close.
+priv fn play(seed: u64, frame: f64, limit: f64) -> Runner {
+    let r = Runner.new(seed)
+    r.press()
+    let time: f64 = 0.0
+    while time < limit && r.phase == .Running {
+        let duck = false
+        let jump = false
+        for o in r.obstacles {
+            let away = (o.x - CELL_X - CELL_WIDTH) / r.speed
+            let past = o.x + o.width < CELL_X
+            if past || away > 0.16 { continue }
+            if o.y > 40.0 { continue }
+            if o.y > 20.0 { duck = true } else if away > 0.0 { jump = true }
+        }
+        if jump { r.press() }
+        r.duck(duck)
+        r.advance(frame)
+        time += frame
+    }
+    r
+}
+
+test "every run can be survived, on 60 Hz and 144 Hz screens" {
+    let ended: Vec<str> = []
+    for seed in 1..60u64 {
+        for rate in [60.0f64, 144.0] {
+            let r = play(seed * 7919, 1.0 / rate, 90.0)
+            if r.phase != .Running || r.speed != TOP_SPEED { ended.push("seed $seed at $rate Hz: ${r.score()}, y ${r.y}") }
+        }
+    }
+    assert ended == []
+}
+
+test "doing nothing ends the run and keeps the best score" {
+    let r = Runner.new(5)
+    r.press()
+    for _ in 0..600 { r.advance(0.016) }
+    assert r.phase == .Over
+    assert r.best == r.score() && r.best > 0
+}
+
+test "a press straight after a crash is ignored, a later one starts again" {
+    let r = Runner.new(5)
+    r.press()
+    while r.phase == .Running { r.advance(0.016) }
+    r.press()
+    assert r.phase == .Over
+    for _ in 0..40 { r.advance(0.016) }
+    r.press()
+    assert r.phase == .Running && r.score() == 0
+}
+
+test "letting go early makes a shorter jump" {
+    let top = [0.0f64, 0.0]
+    for i in 0..2u64 {
+        let r = Runner.new(1)
+        r.press()
+        for n in 0..60u64 {
+            if i == 1 && n == 4 { r.release() }
+            r.advance(0.008)
+            top[i] = std.num.max(top[i], r.y)
+        }
+    }
+    assert top[0] > 80.0 && top[1] < 50.0 && top[1] > 26.0
+}
+
+test "waiting does not move" {
+    let r = Runner.new(1)
+    r.advance(0.05)
+    assert r.phase == .Waiting && r.distance == 0.0 && r.obstacles.is_empty()
+}
