@@ -4,6 +4,7 @@
   tools/testbed.py serve &
   bench/bench.py start  [RUNS]   launch to first pixels, empty window
   bench/bench.py page   [RUNS]   launch to a local page fully loaded
+  bench/bench.py typed  [RUNS]   Enter to a local page fully loaded, after typing its address by hand
   bench/bench.py idle   [RUNS]   the same, after a spare graphics chip has powered down
   bench/bench.py browse [RUNS]   time per page over a chain of local pages
   bench/bench.py script [RUNS]   a small JavaScript and layout workload
@@ -20,6 +21,7 @@ Results go to bench/results/NAME.json.
 import glob, http.server, json, os, re, shutil, signal, statistics, subprocess, sys, tempfile, threading, time, urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE + "/../tools"); import testbed
 WORK = tempfile.mkdtemp(prefix="artery-bench-")
 DISPLAY = os.path.basename(os.environ.get("ARTERY_TESTBED", "artery-testbed"))
 SERVO = next(iter(glob.glob(HERE + "/rivals/servo/**/servoshell", recursive=True) + glob.glob(HERE + "/rivals/servo/**/servo", recursive=True)), None)
@@ -160,6 +162,14 @@ def page_ms(make):
     r = reports(1, 20); stop(p)
     return (r[0][0] - t) * 1000 if r else None
 
+def typed_ms(make):
+    """The first page of a session: open the browser, type an address at 60 words a minute, press Enter."""
+    Pages.marks.clear(); p = launch(make([])); time.sleep(2.5)
+    testbed.ask(["key", "ctrl+l"]); time.sleep(0.2)
+    for ch in BASE[7:] + "/heavy": testbed.ask(["type", ch]); time.sleep(0.12)
+    t = time.perf_counter(); testbed.ask(["key", "enter"]); r = reports(1, 8); stop(p)
+    return (r[0][0] - t) * 1000 if r else None
+
 def idle_ms(make):
     wait_for_sleep(); return page_ms(make)
 
@@ -225,6 +235,7 @@ if __name__ == "__main__":
         if what == "idle" and not SPARE: sys.exit("no spare graphics chip here")
         if what == "start": measure("start", lambda m: first_pixels(m([])), runs)
         elif what == "page": measure("page", page_ms, runs)
+        elif what == "typed": measure("typed", typed_ms, runs)
         elif what == "idle": measure("idle", idle_ms, runs)
         elif what == "browse": measure("browse", browse_ms, runs)
         elif what == "script": measure("script", script_ms, runs, ["compute", "layout"])

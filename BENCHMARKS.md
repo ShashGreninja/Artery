@@ -4,32 +4,43 @@ Measured on 30 and 31 December 2026. Lower is better everywhere. **Bold** is the
 
 | | Artery | Chrome 159 | Firefox 162 | Servo 0.9.0 |
 | --- | ---: | ---: | ---: | ---: |
-| Launch to first pixels, empty window | 165 ms | 432 ms | 780 ms | **80 ms** |
-| Launch to a loaded local page | 526 ms | 337 ms | 1099 ms | **132 ms** |
-| The same, spare graphics chip asleep | 1739 ms | 1598 ms | 1090 ms | **131 ms** |
-| Each page over a chain of 20 | **18 ms** | 32 ms | 35 ms | 51 ms |
-| JavaScript: loops, sorting, maps | 350 ms | 454 ms | 277 ms | **264 ms** |
-| JavaScript: rebuilding and measuring a page | 171 ms | **69 ms** | 77 ms | 214 ms |
-| Memory, empty window | **57 MB** | 448 MB | 755 MB | 105 MB |
-| Memory, five tabs loaded | **426 MB** | 514 MB | 811 MB | not possible |
-| Size on disk | **1.0 MB** | 462 MB | 351 MB | 131 MB |
+| Launch to first pixels, empty window | 124 ms | 431 ms | 783 ms | **82 ms** |
+| Launch to a loaded local page | 430 ms | 371 ms | 1093 ms | **127 ms** |
+| Typed address: Enter to a loaded local page | 205 ms | **49 ms** | 56 ms | not possible |
+| Each page over a chain of 20 | **18 ms** | 24 ms | 34 ms | 52 ms |
+| JavaScript: loops, sorting, maps | 349 ms | 453 ms | 276 ms | **267 ms** |
+| JavaScript: rebuilding and measuring a page | 170 ms | **69 ms** | 79 ms | 216 ms |
+| Memory, empty window | **40 MB** | 472 MB | 745 MB | 104 MB |
+| Memory, five tabs loaded | **346 MB** | 517 MB | 812 MB | not possible |
+| Size on disk | **1.1 MB** | 462 MB | 351 MB | 131 MB |
 
 ## Where Artery wins
 
+- **Startup**, 3.5 times as fast as Chrome and 6.3 times as fast as Firefox.
+- **Memory with an empty window**, under a tenth of Chrome's. The start page is drawn natively, so no web engine runs until you go somewhere.
+- **Memory with five tabs.** Chrome's figure moved between 406 and 517 MB across sessions, for reasons not found; Artery's 346 MB is below all of them.
 - **Moving between pages**, against all three. Read the caveat below.
-- **Memory with an empty window.** The start page is drawn natively, so no web engine runs until you go somewhere.
-- **Startup**, 2.6 times as fast as Chrome and 4.7 times as fast as Firefox.
 - **Size**, with an asterisk: Artery uses the system's WebKitGTK, about 123 MB, which other apps can share.
 
 ## Where it loses
 
 - **Servo starts faster, and opens a first page far faster.** Servo's shell is a demonstration of a Rust engine rather than
   a full browser, but the numbers are what they are.
-- **Chrome opens a first page faster.** Most of Artery's time there is WebKit starting its separate, sandboxed processes. Starting them
-  before the window was drawn gained nothing (445 against 448 ms) and delayed the window by 130 ms, so that was dropped.
-- **Memory with five tabs is too close to call against Chrome.** Chrome used 406 MB in one session and 514 MB in the next, for reasons not found, against 418 and 426 MB for Artery. Its empty window went from 319 to 448 MB too. WebKit gives each tab its own process. Artery puts unused tabs to sleep
-  after 20 minutes, which this test does not show.
+- **The first page you type.** Chrome and Firefox keep an engine running behind an empty window, so they need about 50 ms. Artery starts one as you
+  type and needs 205 ms. That is the price of the 40 MB window. Later pages do not pay it.
+- **Chrome opens a first page at launch a little faster.** Most of Artery's time there is WebKit starting its separate, sandboxed processes.
 - **Page-changing JavaScript** runs at 2.5 times Chrome's time. That is WebKit's speed; nothing in Artery can change it.
+
+## What made it faster
+
+Medians against the build before, in random order: launch went from 168 to 121 ms and a first page from 455 to about 400 ms.
+
+- **NVIDIA's driver is left out** when every screen hangs off another chip. This also saved about 17 MB.
+- **GTK's own theme is read just after the first frame.** Artery styles that frame itself, so nothing moves. Only the window's shadow and
+  rounded corners arrive a moment later.
+- **WebKit starts while you type**, which took Enter to a loaded page from 313 to 214 ms.
+- **A sleeping second graphics chip is woken while you type.** With it asleep, Enter to a loaded page went from 1616 to about 325 ms. When a page opens
+  at launch there is no typing to hide behind, and the wake-up still costs over a second.
 
 ## What the later features cost
 
@@ -40,7 +51,9 @@ The runner, reader, link labels, Peek, shortcuts and answers were added after th
 - **The library that finds links:** 202.0 MB with one page open, against 201.6 MB without it. Page launch took 447 ms, between the 440 and 457 ms of
   two identical copies without it.
 
-The JavaScript rows, the sleeping-chip row and the blocking table are from the first round.
+History, clearing, permissions and InCap came later still: 141.3 ms to launch against 142.2 ms without them.
+
+The blocking table is from the first round.
 
 ## Blocking on and off
 
@@ -62,21 +75,23 @@ display at 1280x800 and 60 Hz, made by `tools/testbed.py`, never two tests at on
 
 - Each browser had its own new profile and one unmeasured launch first. Program files were already in the disk cache, so these are not
   first-launch-after-boot times.
-- Runs were interleaved: 10 for startup, 7 for the first page, 5 for browsing and JavaScript, 3 for memory and the sleeping chip. Values are medians;
+- Runs were interleaved: 9 for startup, 6 for the first page and typed addresses, 4 for browsing and JavaScript, 2 for memory. Values are medians;
   every run is in `bench/results/`.
 - *First pixels* is the first image a browser hands to the display. It may be blank in any of them, and does not mean ready to use.
 - *Each page* runs from one local page's load to the next, as a script on the page sees it. **Results fall on whole 60 Hz frames** (about 17, 33 and 50 ms), so this shows
   Artery needing one frame where others need two or three, not a finer difference. Real sites are dominated by the network.
 - *Memory* is proportional set size summed over all of a browser's processes, counting shared memory once. A run counted only when all five
   tabs had really loaded. Artery loads a tab when it is first looked at, so each was visited. Servo takes only one address.
-- *Spare graphics chip asleep*: laptops with two chips power one down after some seconds. Artery (through WebKit) and Chrome wake it when a page
-  opens, which takes over a second. The README has a way around it. In all other rows it was held awake.
+- *Typed address* opens an empty window, waits, types the address one key every 0.12 seconds, and times from Enter. Servo's address bar
+  did not take the keys.
+- Laptops with two graphics chips power one down after some seconds, and waking it takes over a second. The table was measured in quick
+  succession, with it awake. The sleeping figures above are single runs, two for the new build.
 
 These are from one laptop. The real 144 Hz screen was locked at the time, so nothing here was measured on it.
 
 ```sh
 python3 tools/testbed.py serve &
-python3 bench/bench.py start 10      # or page, idle, browse, script, memory, size
+python3 bench/bench.py start 10      # or page, typed, idle, browse, script, memory, size
 ```
 
 Servo goes in `bench/rivals/servo`, unpacked from its

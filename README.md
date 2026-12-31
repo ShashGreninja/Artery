@@ -27,7 +27,7 @@ sudo dnf install webkitgtk6.0-devel gtk4-devel clang lld
 Installing adds a launcher entry and the `artery` command. It does not change your default browser.
 
 ```
-artery [--private] [--profile DIR] [ADDRESS...]
+artery [--incap] [--profile DIR] [ADDRESS...]
 ```
 
 `--profile` keeps everything, downloads included, in one folder of your choice.
@@ -70,8 +70,25 @@ Ctrl+Shift+J opens the link in a background tab instead.
 | Ctrl+Shift+B | Blocking on or off for this site |
 | Ctrl++, Ctrl+-, Ctrl+0 | Zoom |
 | F11 | Full screen |
-| Ctrl+Shift+N | Private window |
+| Ctrl+H, Ctrl+Shift+O, Ctrl+Shift+Y | History, bookmarks, downloads |
+| Ctrl+Shift+Del | Clear browsing data |
+| Ctrl+Shift+N | InCap (private) window |
 | Ctrl+Q | Quit |
+
+**Lists:** Ctrl+H opens your history by day, Ctrl+Shift+O your bookmarks and Ctrl+Shift+Y your downloads. Type to
+search, Enter opens, and Del takes a line out. Pages opened before dates were kept appear under "Earlier".
+
+**Clearing:** Ctrl+Shift+Del clears the last hour, today, or all history and cache. Cookies and logins are a separate
+choice, and Artery always asks once more before clearing.
+
+**InCap (In Capillary):** Ctrl+Shift+N opens a blue window that forgets its history, cookies, logins and site data
+when it closes. Downloads and bookmarks stay. It hides your browsing from this computer, not from websites, your
+employer or your internet provider.
+
+**Permissions:** a site must ask before it uses your camera, microphone, screen, location, clipboard, mouse pointer or
+notifications. Allow and Block are remembered for that site, "Not now" only until the page is opened again. Screens are
+asked about every time. With the keyboard, the answers are at the top of Ctrl+K. "Site permissions" there
+lists every answer and changes it.
 
 **Themes:** Arterial (deep red), Venous (dark plum), Plasma (warm light) and Clot (near black).
 Sites that support dark mode follow the theme.
@@ -84,7 +101,7 @@ is put to sleep to free its memory, unless it is playing something; it reloads w
 
 Settings live in `~/.local/share/artery/settings`, one per line, a tab between name and value:
 `theme`, `search` (Google or DuckDuckGo), `sleep` (minutes, 0 for never), `allow` (a site
-where blocking is off), `reader-width`, `reader-size` and `shortcut`. A shortcut is a word, a space and an address, with `%s`
+where blocking is off), `reader-width`, `reader-size`, `site` (what a site may use) and `shortcut`. A shortcut is a word, a space and an address, with `%s`
 where the words go: `shortcut<tab>nix https://search.nixos.org/packages?query=%s`.
 
 ## Known limits
@@ -94,14 +111,15 @@ where the words go: `shortcut<tab>nix https://search.nixos.org/packages?query=%s
   "Search with DuckDuckGo" in the palette.
 - The reader works from the HTML a page arrives with, so it finds nothing on pages that build their text with scripts.
 - Link labels do not reach inside frames.
+- Video calls need WebRTC, which Fedora's WebKitGTK is built without. The camera and microphone themselves work.
 - No extensions, password manager, sync or picture-in-picture.
 - Sites using DRM, such as Netflix, are not expected to play.
 - On laptops with a second, sleeping graphics chip, WebKit wakes it when the first page opens,
-  which can add over a second. If your screen is driven by the Intel or AMD chip, this avoids it, but limits
+  which can add over a second. Artery wakes it early while you type an address, but not when a page opens at launch. If your screen is driven by the Intel or AMD chip, this avoids it, but limits
   pages to about 60 frames a second:
 
   ```sh
-  WEBKIT_FORCE_VBLANK_TIMER=1 __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json artery
+  WEBKIT_FORCE_VBLANK_TIMER=1 artery
   ```
 
 ## How it is put together
@@ -112,11 +130,13 @@ where the words go: `shortcut<tab>nix https://search.nixos.org/packages?query=%s
 | `src/browser.blood` | What the browser does: tabs, loading, commands |
 | `src/window.blood` | The window and its widgets |
 | `src/events.blood` | Callbacks from GTK and WebKit, turned into events |
+| `src/lists.blood`, `asking.blood` | History and the other lists; questions from sites |
+| `src/graphics.blood` | Picks the graphics driver and wakes a sleeping chip |
 | `src/page.blood` | The library WebKit loads beside each page, which finds links for Ctrl+J |
 | `src/reader.blood` | Finds the article in a page and rebuilds it safely |
 | `src/runner.blood`, `track.blood` | The game: its rules, and drawing it |
 | `src/native.blood` | The GTK, GLib and WebKit functions Artery calls |
-| `src/address.blood`, `answers.blood`, `hints.blood`, `command.blood`, `theme.blood`, `blocker.blood`, `pages.blood`, `store.blood` | Plain logic, tested without a window |
+| `src/address.blood`, `answers.blood`, `hints.blood`, `command.blood`, `theme.blood`, `blocker.blood`, `pages.blood`, `store.blood`, `permissions.blood` | Plain logic, tested without a window |
 
 Callbacks only post events. The main loop takes them one at a time and hands each to the browser,
 so state changes in one place. The one exception is the game, whose keys and drawing act at once.
