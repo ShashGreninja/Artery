@@ -125,11 +125,8 @@ entry.unsafe image.left { color: @pulse; }
 
 /// What the first window needs from GTK's own theme, copied from GTK 4.24 so that nothing moves
 /// when the full theme takes over a moment later. Reading all of it first would delay the window.
+/// The rounded corners and shadow are left to the full theme: drawing them first costs 14 ms.
 pub const FIRST_WINDOW: str = """
-window.csd { box-shadow: 0 3px 9px 1px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(0, 0, 0, 0.75); margin: 0; border-radius: 8px 8px 0 0; }
-window.csd:backdrop { box-shadow: 0 3px 9px 1px transparent, 0 2px 6px 2px rgba(0, 0, 0, 0.2), 0 0 0 1px rgba(0, 0, 0, 0.75); }
-window.csd.maximized, window.csd.fullscreen { border-radius: 0; box-shadow: none; }
-window.csd.tiled, window.csd.tiled-top, window.csd.tiled-left, window.csd.tiled-right, window.csd.tiled-bottom { border-radius: 0; }
 entry { padding-left: 8px; padding-right: 8px; border-spacing: 6px; }
 entry > text > placeholder { opacity: 0.55; }
 entry > image.left { margin-right: 6px; }
