@@ -17,13 +17,14 @@ I made Artery, a small keyboard-first browser for Linux, written in Blood with n
 - Ctrl+E is a reader written entirely in Blood
 - /yt, /w and /gh search a site directly; sums, units and city times are answered as you type, offline
 - InCap (In Capillary) windows forget everything when they close, and sites must ask before using your camera or location
-- Built-in ad and tracker blocking, four blood themes, and a little running game
+- Built-in ad and tracker blocking (YouTube is left alone so it keeps working), four blood themes, and a little running game
 
 Pages are drawn by WebKitGTK, so this is a new browser, not a new engine. It isn't the fastest at everything: Servo starts quicker, and Chrome opens the first page of a session quicker. BENCHMARKS.md has the method and the losses.
 
 ## Before you post
 
-- Attach `share/media/hype.mp4`. Its music was made for it, so there is nothing to license. `demo.mp4` is a plainer screen recording from before InCap; a bot plays the game in it.
+- Attach `share/media/hype.mp4`. Its music was made for it, so there is nothing to license. The browser footage is real, but page loading waits are cut out and a bot plays the game: say so if anyone asks.
+- The video shows Wikipedia's "Artery" and "Heart" pages. Credit them where you post: "Wikipedia, CC BY-SA 4.0".
 - The numbers are from one laptop, on a hidden 60 Hz display.
 - Avoid "the fastest browser", "faster than Rust browsers" and "its own engine": they aren't true.
 - Your commits show your iitp.ac.in address to anyone who can see the repository.

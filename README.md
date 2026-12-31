@@ -9,7 +9,8 @@ modern sites work, and also why a page's own scripts run at WebKit's speed, not 
 
 ![Link labels on a Wikipedia page](share/media/labels.png)
 
-[Watch a 34-second demo](share/media/demo.mp4). A small bot plays the game in it.
+[Watch the 24-second video](share/media/hype.mp4) (sound on). The browser footage is real, with page loading
+waits cut out, and a small bot plays the game. The Wikipedia pages in it are CC BY-SA 4.0.
 
 See [BENCHMARKS.md](BENCHMARKS.md) for how it compares with Chrome, Firefox and Servo,
 including where it loses.
