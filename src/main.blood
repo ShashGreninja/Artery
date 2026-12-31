@@ -77,6 +77,13 @@ pub fn main() -> u8 {
         GLib.set_program_name(APP_ID)
         // GTK's OpenGL renderer starts noticeably faster than its Vulkan one.
         let _ = GLib.setenv(c"GSK_RENDERER", c"gl", 0)
+        let chips = artery.graphics.chips()
+        let drivers = artery.graphics.drivers(chips)
+        if !drivers.is_empty() { provide { std.mem.Arena } { let _ = GLib.setenv(c"__EGL_VENDOR_LIBRARY_FILENAMES", c(drivers), 0) } }
+        // GTK's own theme takes a while to read, and Artery styles all of its first window itself.
+        // The theme is read just after; see `Settled`.
+        let own_theme = std.sys.Env.var("GTK_THEME").is_some()
+        if !own_theme { let _ = GLib.setenv(c"GTK_THEME", c"Empty", 0) }
 
         let mailbox = std.hot.box_new<Mailbox>(Mailbox.new())
         // 4: this app opens files; 32: do not look for a running copy.
@@ -100,6 +107,8 @@ pub fn main() -> u8 {
             Gtk.window_present(w.window)
             b
         }
+        if !own_theme { let _ = GLib.timeout(120, Calls.settled().raw(), mailbox) }
+        if !options.urls.is_empty() || b.has_page_waiting() { provide { std.mem.Arena } { b.wake_chip() } }
         // Pages start loading only after the window is on screen.
         let _ = GLib.idle(Calls.ready().raw(), mailbox)
         let _ = GLib.timeout(30000, Calls.tick().raw(), mailbox)

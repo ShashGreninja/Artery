@@ -1,0 +1,67 @@
+/// Which graphics chip to use, and when to wake a sleeping one.
+///
+/// Laptops often have two chips: a modest one that drives the screen and a powerful one that
+/// sleeps. WebKit looks at both when the first page opens, and waking the second takes over a
+/// second. So Artery uses the driver of the chip behind the screen, and starts waking the other
+/// while you are still typing where to go.
+namespace artery.graphics
+
+priv const CARDS: str = "/sys/class/drm"
+priv const MESA: str = "/usr/share/glvnd/egl_vendor.d/50_mesa.json"
+priv const NVIDIA: str = "/usr/share/glvnd/egl_vendor.d/10_nvidia.json"
+
+/// A graphics chip as the kernel describes it.
+@derive(Eq, Show)
+pub struct Chip {
+    pub driver: str
+    /// It started the computer's display.
+    pub first: bool
+    /// A screen is plugged into it.
+    pub lit: bool
+    pub asleep: bool
+    /// Reading this file wakes the chip.
+    pub wake: str
+}
+
+pub fn chips() -> Vec<Chip> needs { std.sys.Fs } {
+    let found: Vec<Chip> = []
+    let names = [e.name.clone() for e in (std.sys.Fs.list(CARDS) catch { std.sys.IoError { .. } => return found })]
+    for n in names {
+        if !n.starts_with("card") || n.contains("-") { continue }
+        let at = "$CARDS/$n/device"
+        let lit = false
+        for port in names { if port.starts_with("$n-") && read("$CARDS/$port/status") == "connected" { lit = true } }
+        let driver = ""
+        for line in read("$at/uevent").lines() { if line.starts_with("DRIVER=") { driver = line[7..line.len()].clone() } }
+        found.push(Chip { driver, first: read("$at/boot_vga") == "1", lit, asleep: read("$at/power/runtime_status") == "suspended", wake: "$at/config" })
+    }
+    found
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch { _ => return "" }
+    text.trim().clone()
+}
+
+/// Whether every screen hangs off a chip that Mesa drives, so that NVIDIA's driver need not load.
+/// When in doubt the answer is no.
+pub fn mesa_is_enough(chips: Vec<Chip>) -> bool {
+    let nvidia = false
+    let screen = false
+    for x in chips {
+        if x.driver == "nvidia" { nvidia = true; if x.first || x.lit { return false } } else if x.first && x.lit { screen = true }
+    }
+    nvidia && screen
+}
+
+/// The driver list to use instead of the system's; empty to leave that alone.
+pub fn drivers(chips: Vec<Chip>) -> str needs { std.sys.Fs } {
+    let both = (std.sys.Fs.exists(MESA) catch { _ => false }) && (std.sys.Fs.exists(NVIDIA) catch { _ => false })
+    if both && mesa_is_enough(chips) { MESA.clone() } else { "" }
+}
+
+/// The file whose reading wakes a sleeping spare chip; empty when none is asleep.
+pub fn sleeper(chips: Vec<Chip>) -> str {
+    for x in chips { if x.asleep && !x.lit && !x.first { return x.wake.clone() } }
+    ""
+}

@@ -97,6 +97,7 @@ pub extern service Gtk {
     fn clipboard(widget: u64) -> u64 = "gtk_widget_get_clipboard"
     fn clipboard_set(clipboard: u64, text: std.ffi.CStr) = "gdk_clipboard_set_text"
 
+    fn css_drop(display: u64, provider: u64) = "gtk_style_context_remove_provider_for_display"
     fn css_new() -> u64 = "gtk_css_provider_new"
     fn css_load(provider: u64, css: std.ffi.CStr) = "gtk_css_provider_load_from_string"
     fn css_use(display: u64, provider: u64, priority: u32) = "gtk_style_context_add_provider_for_display"
@@ -133,6 +134,13 @@ pub struct FileList { first: u64 }
 pub const TYPE_OBJECT: u64 = 80
 
 pub extern service GLib {
+    fn unsetenv(name: std.ffi.CStr) = "g_unsetenv"
+    fn notify(object: u64, property: std.ffi.CStr) = "g_object_notify"
+    fn file_for_path(path: std.ffi.CStr) -> u64 = "g_file_new_for_path"
+    fn file_load(file: u64, cancellable: u64, callback: u64, data: u64) = "g_file_load_contents_async"
+    fn file_load_finish(file: u64, result: u64, mut contents: u64, mut length: u64, tag: u64, error: u64) -> i32 = "g_file_load_contents_finish"
+    fn launch_context_new() -> u64 = "g_app_launch_context_new"
+    fn launch_context_unsetenv(context: u64, name: std.ffi.CStr) = "g_app_launch_context_unsetenv"
     fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, overwrite: i32) -> i32 = "g_setenv"
     fn set_program_name(name: std.ffi.CStr) = "g_set_prgname"
     fn iterate(context: u64, may_block: i32) -> i32 = "g_main_context_iteration"

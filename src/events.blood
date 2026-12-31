@@ -42,6 +42,10 @@ pub enum Event {
     Ready
     Tick
     ToastOver
+    /// The window has been on screen for a moment, so slower set-up can happen.
+    Settled
+    /// The spare graphics chip is awake.
+    ChipAwake { file: u64, result: u64 }
     /// The runner crashed.
     RunOver
     /// Escape during a game.
@@ -107,6 +111,8 @@ pub extern service Calls {
     @c_symbol("artery_on_hints_click") fn hints_click() -> std.ffi.CFn<fn(u64, i32, f64, f64, u64) -> ()>
     @c_symbol("artery_on_shade") fn shade() -> std.ffi.CFn<fn(u64, i32, f64, f64, u64) -> ()>
     @c_symbol("artery_on_ready") fn ready() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("artery_on_settled") fn settled() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("artery_on_chip_awake") fn chip_awake() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
     @c_symbol("artery_on_tick") fn tick() -> std.ffi.CFn<fn(u64) -> i32>
     @c_symbol("artery_on_toast_over") fn toast_over() -> std.ffi.CFn<fn(u64) -> i32>
 }
@@ -356,6 +362,12 @@ priv fn on_activate(_app: u64, box: u64) { post(box, .OpenHere { url: "" }) }
 
 @c_fn("artery_on_ready")
 priv fn on_ready(box: u64) -> i32 { post(box, .Ready); 0 }
+
+@c_fn("artery_on_settled")
+priv fn on_settled(box: u64) -> i32 { post(box, .Settled); 0 }
+
+@c_fn("artery_on_chip_awake")
+priv fn on_chip_awake(file: u64, result: u64, box: u64) needs { GLib } { post(box, .ChipAwake { file, result: GLib.ref(result) }) }
 
 @c_fn("artery_on_tick")
 priv fn on_tick(box: u64) -> i32 { post(box, .Tick); 1 }

@@ -81,6 +81,8 @@ pub struct Browser {
     /// The page floating over the front tab; its `view` is 0 when there is none.
     peek: Peek
     peek_broken: bool
+    /// When the spare graphics chip was last woken, in seconds.
+    chip_woken: u64
     /// Labels on links, the layer they sit on (0 when they are away) and the page they are for.
     hints: Vec<artery.hints.Hint>
     hint_layer: u64
@@ -113,7 +115,7 @@ pub fn Browser.new(mailbox: u64, w: Window, private: bool, move folders: Folders
     Browser {
         mailbox, w, private, folders, settings, theme, engine, tabs: [], front: 0, next_id: 1, closed: [], bookmarks
         history: [], history_ready: false, items: [], chosen: 0, panel: .Closed, typed: false, find_open: false
-        downloads: [], toasts: 0, peek: NO_PEEK, peek_broken: false, hints: [], hint_layer: 0, hint_view: 0, hint_typed: "", hint_behind: false, track, playing: false, tabs_changed: false, quitting: false
+        downloads: [], toasts: 0, peek: NO_PEEK, peek_broken: false, chip_woken: 0, hints: [], hint_layer: 0, hint_view: 0, hint_typed: "", hint_behind: false, track, playing: false, tabs_changed: false, quitting: false
         session: 0, content: 0, view_settings: 0, filters: 0, filters_ready: false, reload_when_ready: false
     }
 }
@@ -280,6 +282,17 @@ priv fn Browser.add_page_library(b: Browser) needs { Native } {
         if GLib.file_test(c("$folder/libartery-page.so"), 16) != 0 { Web.context_add_library(Web.context(), c(folder)); return }
     }
 }
+
+/// Starts waking the spare graphics chip, so that it is ready when the first page needs it.
+/// This happens on another thread. Chips doze off again after some seconds, so typing repeats it.
+pub fn Browser.wake_chip(mut b: Browser) needs { Native, Machine } {
+    if b.session != 0 || b.chip_woken != 0 && seconds() - b.chip_woken < 4 { return }
+    b.chip_woken = seconds()
+    let file = artery.graphics.sleeper(artery.graphics.chips())
+    if !file.is_empty() { GLib.file_load(GLib.file_for_path(c(file)), 0, Calls.chip_awake().raw(), b.mailbox) }
+}
+
+pub fn Browser.has_page_waiting(b: Browser) -> bool { !b.tabs[b.front].url.is_empty() }
 
 priv fn Browser.load_filters(mut b: Browser) needs { Native } {
     b.filters_ready = false
@@ -680,7 +693,12 @@ priv fn file_name(path: str) -> str {
 }
 
 priv fn Browser.open_outside(mut b: Browser, url: str) needs { Native } {
-    if GLib.open_with_default(c(url), 0, 0) == 0 { b.toast("No app is set up to open this") }
+    // Other apps should get the user's own graphics settings, not Artery's.
+    let context = GLib.launch_context_new()
+    for name in [c"GSK_RENDERER", c"GTK_THEME", c"__EGL_VENDOR_LIBRARY_FILENAMES"] { GLib.launch_context_unsetenv(context, name) }
+    let opened = GLib.open_with_default(c(url), context, 0)
+    GLib.unref(context)
+    if opened == 0 { b.toast("No app is set up to open this") }
 }
 
 // ---------------------------------------------------------------- peek
@@ -1220,7 +1238,20 @@ pub fn Browser.handle(mut b: Browser, move event: Event) needs { Native, Machine
             let at = b.front
             if !b.tabs[at].url.is_empty() && b.tabs[at].view == 0 { b.show(at) }
         }
-        .Tick => { b.sleep_unused(); if b.tabs_changed { b.save_tabs() } }
+        .Settled => {
+            GLib.unsetenv(c"GTK_THEME")
+            GLib.notify(Gtk.settings(), c"gtk-theme-name")
+            Gtk.css_drop(Gtk.display(), b.w.first_css)
+        }
+        .ChipAwake { file, result } => {
+            let contents: u64 = 0
+            let length: u64 = 0
+            if GLib.file_load_finish(file, result, mut contents, mut length, 0, 0) != 0 { GLib.free(contents) }
+            GLib.unref(result)
+            GLib.unref(file)
+        }
+        .Tick => {
+             b.sleep_unused(); if b.tabs_changed { b.save_tabs() } }
         .RunOver => {
             Gtk.label_set_text(b.w.hint, c"Space to run again   ·   Esc to leave")
             if !b.private { artery.store.save("${b.folders.data}/best-run", "${best_of(b.track)}\n") }
@@ -1272,6 +1303,7 @@ priv fn Browser.pressed(mut b: Browser, widget: u64) needs { Native, Machine } {
 }
 
 priv fn Browser.edited(mut b: Browser, entry: u64) needs { Native, Machine } {
+    if entry != b.w.find_entry { b.wake_chip() }
     if entry == b.w.find_entry { b.find_text(); return }
     let text = entry_text(entry)
     if entry == b.w.panel_entry { b.suggest(.Palette, text); return }

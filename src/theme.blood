@@ -108,3 +108,26 @@ entry.unsafe image.left { color: @pulse; }
 .link-label { background: @pulse; color: @on_pulse; font: 700 11px monospace; padding: 1px 5px; border-radius: 4px; box-shadow: 0 1px 4px alpha(black, 0.45); animation: appear 90ms ease-out; }
 .toast { padding: 9px 16px; color: @text; }
 """
+
+/// What the first window needs from GTK's own theme, copied from GTK 4.24 so that nothing moves
+/// when the full theme takes over a moment later. Reading all of it first would delay the window.
+pub const FIRST_WINDOW: str = """
+window.csd { box-shadow: 0 3px 9px 1px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(0, 0, 0, 0.75); margin: 0; border-radius: 8px 8px 0 0; }
+window.csd:backdrop { box-shadow: 0 3px 9px 1px transparent, 0 2px 6px 2px rgba(0, 0, 0, 0.2), 0 0 0 1px rgba(0, 0, 0, 0.75); }
+window.csd.maximized, window.csd.fullscreen { border-radius: 0; box-shadow: none; }
+window.csd.tiled, window.csd.tiled-top, window.csd.tiled-left, window.csd.tiled-right, window.csd.tiled-bottom { border-radius: 0; }
+entry { padding-left: 8px; padding-right: 8px; border-spacing: 6px; }
+entry > text > placeholder { opacity: 0.55; }
+entry > image.left { margin-right: 6px; }
+windowcontrols:not(.empty).end { margin-left: 7px; }
+windowcontrols:not(.empty).start { margin-right: 7px; }
+windowcontrols button { min-width: 34px; padding: 0; }
+windowcontrols button > image { border-radius: 9999px; min-height: 30px; min-width: 30px; }
+button { min-height: 24px; min-width: 16px; padding: 4px 9px; }
+button.image-button { min-width: 24px; padding-left: 5px; padding-right: 5px; }
+button.text-button { padding-left: 16px; padding-right: 16px; }
+button:disabled, image:disabled { -gtk-icon-filter: opacity(0.5); }
+windowcontrols { border-spacing: 6px; }
+.titlebar:not(headerbar) { min-height: 46px; }
+.titlebar:not(headerbar) .title { padding-left: 12px; padding-right: 12px; }
+"""

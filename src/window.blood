@@ -39,6 +39,8 @@ pub struct Window {
     find_close: u64
     toast: u64
     css: u64
+    /// Stands in for GTK's theme until that is read.
+    first_css: u64
 }
 
 /// The widgets of one tab in the bar.
@@ -156,6 +158,9 @@ pub fn Window.open(mailbox: u64, private: bool) -> Window needs { Native } {
 
     let css = Gtk.css_new()
     Gtk.css_use(Gtk.display(), css, 800)
+    let first_css = Gtk.css_new()
+    Gtk.css_load(first_css, c(artery.theme.FIRST_WINDOW))
+    Gtk.css_use(Gtk.display(), first_css, 200)
 
     let keys = Gtk.key_controller_new()
     Gtk.controller_set_phase(keys, CAPTURE)
@@ -167,7 +172,7 @@ pub fn Window.open(mailbox: u64, private: bool) -> Window needs { Native } {
 
     Window {
         window, back, reload, address, tabs, new_tab, overlay, stack, start, search, hint, track, pulse, panel, panel_entry, panel_list
-        find, find_entry, find_count, find_up, find_down, find_close, toast, css
+        find, find_entry, find_count, find_up, find_down, find_close, toast, css, first_css
     }
 }
 

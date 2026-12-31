@@ -1,0 +1,21 @@
+namespace artery.graphics
+
+priv fn chip(driver: str, first: bool, lit: bool, asleep: bool) -> Chip { Chip { driver: driver.clone(), first, lit, asleep, wake: "/sys/$driver/config" } }
+
+test "Mesa is only chosen when no screen needs NVIDIA" {
+    assert mesa_is_enough([chip("i915", true, true, false), chip("nvidia", false, false, true)])
+    // A monitor plugged into the NVIDIA chip.
+    assert !mesa_is_enough([chip("i915", true, true, false), chip("nvidia", false, true, false)])
+    // A desktop with only an NVIDIA card, or where it comes first.
+    assert !mesa_is_enough([chip("nvidia", true, true, false)])
+    assert !mesa_is_enough([chip("i915", false, false, false), chip("nvidia", true, true, false)])
+    // One chip that Mesa drives anyway, or nothing known.
+    assert !mesa_is_enough([chip("amdgpu", true, true, false)])
+    assert !mesa_is_enough([])
+}
+
+test "only a sleeping spare chip is woken" {
+    assert sleeper([chip("i915", true, true, false), chip("nvidia", false, false, true)]) == "/sys/nvidia/config"
+    assert sleeper([chip("i915", true, true, false), chip("nvidia", false, false, false)]) == ""
+    assert sleeper([chip("i915", true, true, true)]) == ""
+}
