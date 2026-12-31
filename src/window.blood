@@ -2,7 +2,7 @@
 namespace artery
 
 /// The services every function that touches the window needs.
-pub layer Native = { Gtk, GLib, Web, Calls, std.mem.Arena }
+pub layer Native = { Gtk, GLib, Web, Calls, Draw, std.mem.Arena }
 
 priv const START: i32 = 1
 priv const END: i32 = 2
@@ -24,6 +24,8 @@ pub struct Window {
     stack: u64
     start: u64
     search: u64
+    hint: u64
+    track: u64
     pulse: u64
     panel: u64
     panel_entry: u64
@@ -91,7 +93,9 @@ pub fn Window.open(mailbox: u64, private: bool) -> Window needs { Native } {
 
     let stack = Gtk.stack_new()
     let search = entry(c"", mailbox)
-    let start = start_page(search, private)
+    let hint = Gtk.label_new(c(idle_hint(private)))
+    let track = Draw.area_new()
+    let start = start_page(search, hint, track, mailbox)
     let _ = Gtk.stack_add(stack, start)
     let overlay = Gtk.overlay_new()
     Gtk.overlay_set_child(overlay, stack)
@@ -155,33 +159,43 @@ pub fn Window.open(mailbox: u64, private: bool) -> Window needs { Native } {
     let keys = Gtk.key_controller_new()
     Gtk.controller_set_phase(keys, CAPTURE)
     let _ = GLib.connect(keys, c"key-pressed", Calls.key().raw(), mailbox, 0, 0)
+    let _ = GLib.connect(keys, c"key-released", Calls.key_up().raw(), mailbox, 0, 0)
     Gtk.add_controller(window, keys)
     let _ = GLib.connect(window, c"close-request", Calls.close().raw(), mailbox, 0, 0)
     let _ = GLib.connect(window, c"notify::focus-widget", Calls.focus().raw(), mailbox, 0, 0)
 
     Window {
-        window, back, reload, address, tabs, new_tab, stack, start, search, pulse, panel, panel_entry, panel_list
+        window, back, reload, address, tabs, new_tab, stack, start, search, hint, track, pulse, panel, panel_entry, panel_list
         find, find_entry, find_count, find_up, find_down, find_close, toast, css
     }
 }
 
-priv fn start_page(search: u64, private: bool) -> u64 needs { Native } {
+pub fn idle_hint(private: bool) -> str {
+    if private { "Private window. Nothing you do here is saved." } else { "Ctrl+K for commands   ·   Space to run" }
+}
+
+priv fn start_page(search: u64, hint: u64, track: u64, mailbox: u64) -> u64 needs { Native } {
     let page = Gtk.box_new(1, 0)
     Gtk.add_class(page, c"start")
     let middle = Gtk.box_new(1, 20)
     Gtk.set_align(middle, CENTER)
     Gtk.set_align_down(middle, CENTER)
     Gtk.set_expand_down(middle, 1)
-    Gtk.set_margin_bottom(middle, 90)
+    Gtk.set_margin_bottom(middle, 30)
     let name = Gtk.label_new(c"artery")
     Gtk.add_class(name, c"wordmark")
     let rule = Gtk.box_new(0, 0)
     Gtk.add_class(rule, c"rule")
     Gtk.set_align(rule, CENTER)
     Gtk.set_size(search, 520, -1)
-    let hint = Gtk.label_new(if private { c"Private window. Nothing you do here is saved." } else { c"Ctrl+K for commands" })
     Gtk.add_class(hint, c"hint")
-    for w in [name, rule, search, hint] { Gtk.box_append(middle, w) }
+    // Only its space is set aside here; it is drawn once the window is up.
+    Gtk.set_size(track, artery.runner.WIDTH.to_i32(), artery.runner.HEIGHT.to_i32())
+    Gtk.set_focusable(track, 1)
+    let click = Gtk.click_gesture_new()
+    let _ = GLib.connect(click, c"pressed", Calls.track_click().raw(), mailbox, 0, 0)
+    Gtk.add_controller(track, click)
+    for w in [name, rule, search, hint, track] { Gtk.box_append(middle, w) }
     Gtk.box_append(page, middle)
     page
 }

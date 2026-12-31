@@ -244,6 +244,17 @@ def test_unreachable_site_shows_a_page():
     a.open("/two"); wait(lambda: said("two shown"), "browsing to go on"); a.quit()
     assert "127.0.0.1:9" not in a.saved("history"), "an error page was put in history"
 
+def test_runner_starts_with_space_and_keeps_the_best():
+    a = Artery(); a.key("space"); wait(lambda: a.saved("best-run").strip().isdigit(), "a run to end", 12)
+    a.key("esc"); a.type(f"{BASE}/keys"); a.key("enter"); wait(lambda: "/keys" in paths(), "the search box to work again"); painted()
+    a.type("a b"); wait(lambda: said("typed a b"), "Space to reach the page"); a.quit()
+    a = Artery("--private"); a.key("space"); time.sleep(5); a.quit(); assert not a.saved("best-run"), "a private run was saved"
+
+def test_runner_on_a_page_that_cannot_load():
+    a = Artery("http://127.0.0.1:9/"); time.sleep(1); a.key("space"); wait(lambda: a.saved("best-run"), "a run to end", 12)
+    a.key("esc"); a.open("/keys"); wait(lambda: "/keys" in paths(), "browsing to go on"); painted()
+    a.type("x y"); wait(lambda: said("typed x y"), "Space to belong to the page again"); a.quit()
+
 def test_unused_tabs_sleep_but_playing_ones_do_not():
     a = Artery(BASE + "/one", settings="sleep\t1\n"); wait(lambda: said("one shown"), "page one")
     a.key("ctrl+t"); a.type(f"{BASE}/video"); a.key("enter"); wait(lambda: said("frames"), "the player"); a.click(300, 200)

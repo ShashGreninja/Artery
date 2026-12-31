@@ -33,6 +33,10 @@ pub enum Event {
     Ready
     Tick
     ToastOver
+    /// The runner crashed.
+    RunOver
+    /// Escape during a game.
+    LeaveGame
 }
 
 /// Events waiting for the main loop, plus the little that callbacks must decide on the spot.
@@ -44,9 +48,16 @@ pub struct Mailbox {
     pub panel_open: bool
     /// Whether Escape should close something of Artery's before the page hears of it.
     pub escape_wanted: bool
+    /// The runner, and whether it has the keyboard.
+    pub track: u64
+    pub playing: bool
+    /// The start page's search box while that page shows; 0 otherwise.
+    pub start_search: u64
+    /// Showing a page that could not load, where Space also starts the runner.
+    pub stranded: bool
 }
 
-pub fn Mailbox.new() -> Mailbox { Mailbox { events: [], quiet: false, panel_open: false, escape_wanted: false } }
+pub fn Mailbox.new() -> Mailbox { Mailbox { events: [], quiet: false, panel_open: false, escape_wanted: false, track: 0, playing: false, start_search: 0, stranded: false } }
 
 /// Addresses of the callbacks below, for handing to C.
 pub extern service Calls {
@@ -55,6 +66,8 @@ pub extern service Calls {
     @c_symbol("artery_on_edited") fn edited() -> std.ffi.CFn<fn(u64, u64) -> ()>
     @c_symbol("artery_on_row") fn row() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
     @c_symbol("artery_on_key") fn key() -> std.ffi.CFn<fn(u64, u32, u32, u32, u64) -> i32>
+    @c_symbol("artery_on_key_up") fn key_up() -> std.ffi.CFn<fn(u64, u32, u32, u32, u64) -> ()>
+    @c_symbol("artery_on_track_click") fn track_click() -> std.ffi.CFn<fn(u64, i32, f64, f64, u64) -> ()>
     @c_symbol("artery_on_focus") fn focus() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
     @c_symbol("artery_on_close") fn close() -> std.ffi.CFn<fn(u64, u64) -> i32>
     @c_symbol("artery_on_view_changed") fn view_changed() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
@@ -81,7 +94,7 @@ pub extern service Calls {
     @c_symbol("artery_on_toast_over") fn toast_over() -> std.ffi.CFn<fn(u64) -> i32>
 }
 
-priv fn post(mailbox: u64, move event: Event) {
+pub fn post(mailbox: u64, move event: Event) {
     let m = std.hot.box_take<Mailbox>(mailbox)
     m.events.push(move event)
     std.hot.box_put<Mailbox>(mailbox, move m)
@@ -112,12 +125,43 @@ priv fn on_row(list: u64, row: u64, box: u64) needs { Rows } { post(box, .RowCho
 pub extern service Rows { fn index(row: u64) -> i32 = "gtk_list_box_row_get_index" }
 
 @c_fn("artery_on_key")
-priv fn on_key(_controller: u64, key: u32, _code: u32, held: u32, box: u64) -> i32 {
+priv fn on_key(controller: u64, key: u32, _code: u32, held: u32, box: u64) -> i32 needs { Gtk, Draw } {
     if shortcut(key, held) is .Some(command) { post(box, .Run { command }); return 1 }
+    if held & (SHIFT | CONTROL | ALT) == 0 && game_key(controller, key, box) { return 1 }
     let (panel, escape) = std.hot.with_box<Mailbox, (bool, bool)>(box) { m => (m.panel_open, m.escape_wanted) }
     if panel && (key == KEY_UP || key == KEY_DOWN) { post(box, .PanelMove { down: key == KEY_DOWN }); return 1 }
     if key == KEY_ESCAPE { post(box, .Escape); return if escape { 1 } else { 0 } }
     0
+}
+
+/// Keys for the runner. Returns whether the key was one.
+priv fn game_key(controller: u64, key: u32, box: u64) -> bool needs { Gtk, Draw } {
+    let (track, playing, search, stranded) = std.hot.with_box<Mailbox, (u64, bool, u64, bool)>(box) { m => (m.track, m.playing, m.start_search, m.stranded) }
+    if playing {
+        if key == KEY_SPACE || key == KEY_UP { press_track(track); return true }
+        if key == KEY_DOWN { duck_track(track, true); return true }
+        if key == KEY_ESCAPE { post(box, .LeaveGame); return true }
+        return false
+    }
+    if key != KEY_SPACE { return false }
+    let focus = Gtk.window_get_focus(Gtk.controller_get_widget(controller))
+    let idle = search != 0 && focus != 0 && Gtk.is_ancestor(focus, search) != 0 && entry_text(search).is_empty()
+    if idle || stranded { post(box, .Run { command: .Play }) }
+    idle || stranded
+}
+
+@c_fn("artery_on_key_up")
+priv fn on_key_up(_controller: u64, key: u32, _code: u32, _held: u32, box: u64) {
+    let (track, playing) = std.hot.with_box<Mailbox, (u64, bool)>(box) { m => (m.track, m.playing) }
+    if !playing { return }
+    if key == KEY_DOWN { duck_track(track, false) }
+    if key == KEY_SPACE || key == KEY_UP { release_track(track) }
+}
+
+@c_fn("artery_on_track_click")
+priv fn on_track_click(_gesture: u64, _presses: i32, _x: f64, _y: f64, box: u64) needs { Draw } {
+    let (track, playing) = std.hot.with_box<Mailbox, (u64, bool)>(box) { m => (m.track, m.playing) }
+    if playing { press_track(track) } else { post(box, .Run { command: .Play }) }
 }
 
 @c_fn("artery_on_focus")

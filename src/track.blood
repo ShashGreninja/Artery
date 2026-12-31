@@ -1,0 +1,337 @@
+/// Draws the runner and passes it key presses. The rules are in `artery.runner`.
+///
+/// Unlike the rest of Artery's callbacks, these act at once instead of posting an event:
+/// a game has to answer within the frame. They touch only the [[Track]], never the browser.
+namespace artery
+
+/// Height of the wall's surface from the top of the drawing.
+priv const FLOOR: f64 = 146.0
+priv const FULL_TURN: f64 = 6.283185307
+
+@derive(Copy)
+pub struct Ink { r: f64, g: f64, b: f64 }
+
+pub struct Track {
+    pub runner: artery.runner.Runner
+    pub area: u64
+    pub mailbox: u64
+    pub ground: Ink
+    pub line: Ink
+    pub quiet: Ink
+    pub text: Ink
+    pub pulse: Ink
+    /// Frame time of the last frame in microseconds; 0 before the first.
+    priv last: i64
+    priv ticking: bool
+}
+
+pub extern service Draw {
+    fn colour(cr: u64, r: f64, g: f64, b: f64, a: f64) = "cairo_set_source_rgba"
+    fn arc(cr: u64, x: f64, y: f64, radius: f64, from: f64, to: f64) = "cairo_arc"
+    fn move_to(cr: u64, x: f64, y: f64) = "cairo_move_to"
+    fn line_to(cr: u64, x: f64, y: f64) = "cairo_line_to"
+    fn curve_to(cr: u64, x1: f64, y1: f64, x2: f64, y2: f64, x: f64, y: f64) = "cairo_curve_to"
+    fn new_path(cr: u64) = "cairo_new_path"
+    fn stroke(cr: u64) = "cairo_stroke"
+    fn fill(cr: u64) = "cairo_fill"
+    fn line_width(cr: u64, width: f64) = "cairo_set_line_width"
+    fn line_cap(cr: u64, cap: i32) = "cairo_set_line_cap"
+    fn save(cr: u64) = "cairo_save"
+    fn restore(cr: u64) = "cairo_restore"
+    fn translate(cr: u64, x: f64, y: f64) = "cairo_translate"
+    fn scale(cr: u64, x: f64, y: f64) = "cairo_scale"
+    fn rotate(cr: u64, angle: f64) = "cairo_rotate"
+    fn font(cr: u64, family: std.ffi.CStr, slant: i32, weight: i32) = "cairo_select_font_face"
+    fn font_size(cr: u64, size: f64) = "cairo_set_font_size"
+    fn text(cr: u64, text: std.ffi.CStr) = "cairo_show_text"
+
+    fn area_new() -> u64 = "gtk_drawing_area_new"
+    fn area_set_draw(area: u64, callback: u64, data: u64, destroy: u64) = "gtk_drawing_area_set_draw_func"
+    fn again(area: u64) = "gtk_widget_queue_draw"
+    fn each_frame(area: u64, callback: u64, data: u64, destroy: u64) -> u32 = "gtk_widget_add_tick_callback"
+    fn frame_time(clock: u64) -> i64 = "gdk_frame_clock_get_frame_time"
+
+    @c_symbol("artery_on_draw") fn on_draw() -> std.ffi.CFn<fn(u64, u64, i32, i32, u64) -> ()>
+    @c_symbol("artery_on_frame") fn on_frame() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+}
+
+priv fn ink(colour: str) -> Ink {
+    let c = artery.theme.channels(colour)
+    Ink { r: c[0].to_f64() / 255.0, g: c[1].to_f64() / 255.0, b: c[2].to_f64() / 255.0 }
+}
+
+priv fn mix(a: Ink, b: Ink, part: f64) -> Ink {
+    Ink { r: a.r + (b.r - a.r) * part, g: a.g + (b.g - a.g) * part, b: a.b + (b.b - a.b) * part }
+}
+
+/// Makes the track and returns its box. Call [[start_drawing]] once the window is up.
+pub fn new_track(area: u64, mailbox: u64, t: artery.theme.Theme, seed: u64) -> u64 {
+    std.hot.box_new<Track>(Track {
+        runner: artery.runner.Runner.new(seed), area, mailbox, ground: ink(t.ground), line: ink(t.line), quiet: ink(t.quiet)
+        text: ink(t.text), pulse: ink(t.pulse), last: 0, ticking: false
+    })
+}
+
+pub fn start_drawing(track: u64, area: u64) needs { Draw } {
+    Draw.area_set_draw(area, Draw.on_draw().raw(), track, 0)
+    Draw.again(area)
+}
+
+pub fn paint_track(track: u64, t: artery.theme.Theme) needs { Draw } {
+    let k = std.hot.box_take<Track>(track)
+    k.ground = ink(t.ground)
+    k.line = ink(t.line)
+    k.quiet = ink(t.quiet)
+    k.text = ink(t.text)
+    k.pulse = ink(t.pulse)
+    Draw.again(k.area)
+    std.hot.box_put<Track>(track, move k)
+}
+
+/// The jump button. Frames are only asked for while there is something to move.
+pub fn press_track(track: u64) needs { Draw } {
+    let k = std.hot.box_take<Track>(track)
+    k.runner.press()
+    if k.runner.phase == .Running && !k.ticking {
+        k.ticking = true
+        k.last = 0
+        let _ = Draw.each_frame(k.area, Draw.on_frame().raw(), track, 0)
+    }
+    std.hot.box_put<Track>(track, move k)
+}
+
+pub fn release_track(track: u64) {
+    let k = std.hot.box_take<Track>(track)
+    k.runner.release()
+    std.hot.box_put<Track>(track, move k)
+}
+
+pub fn duck_track(track: u64, on: bool) {
+    let k = std.hot.box_take<Track>(track)
+    k.runner.duck(on)
+    std.hot.box_put<Track>(track, move k)
+}
+
+/// Stands the cell still again. The frame callback notices and stops itself.
+pub fn rest_track(track: u64) needs { Draw } {
+    let k = std.hot.box_take<Track>(track)
+    k.runner.rest()
+    Draw.again(k.area)
+    std.hot.box_put<Track>(track, move k)
+}
+
+pub fn best_of(track: u64) -> u64 { std.hot.with_box<Track, u64>(track) { k => k.runner.best } }
+
+pub fn set_best(track: u64, best: u64) {
+    let k = std.hot.box_take<Track>(track)
+    k.runner.best = std.num.max(k.runner.best, best)
+    std.hot.box_put<Track>(track, move k)
+}
+
+@c_fn("artery_on_frame")
+priv fn on_frame(area: u64, clock: u64, track: u64) -> i32 needs { Draw } {
+    let k = std.hot.box_take<Track>(track)
+    let now = Draw.frame_time(clock)
+    let was = k.runner.phase
+    if k.last != 0 { k.runner.advance((now - k.last).to_f64() / 1000000.0) }
+    k.last = now
+    let ended = was == .Running && k.runner.phase == .Over
+    // The crash plays out for a moment, then drawing stops altogether.
+    let more = k.runner.phase == .Running || k.runner.phase == .Over && k.runner.age < 0.6
+    k.ticking = more
+    let mailbox = k.mailbox
+    Draw.again(area)
+    std.hot.box_put<Track>(track, move k)
+    if ended { post(mailbox, .RunOver) }
+    if more { 1 } else { 0 }
+}
+
+@c_fn("artery_on_draw")
+priv fn on_draw(_area: u64, cr: u64, _width: i32, _height: i32, track: u64) needs { Draw } {
+    let k = std.hot.box_take<Track>(track)
+    draw_artery(cr, k)
+    for o in k.runner.obstacles {
+        if o.kind == .Virus { draw_virus(cr, k, o) } else { draw_clot(cr, k, o) }
+    }
+    draw_cell(cr, k)
+    if k.runner.phase != .Waiting { provide { std.mem.Arena } { draw_score(cr, k) } }
+    std.hot.box_put<Track>(track, move k)
+}
+
+priv fn use_ink(cr: u64, i: Ink, alpha: f64) needs { Draw } { Draw.colour(cr, i.r, i.g, i.b, alpha) }
+
+priv fn dot(cr: u64, x: f64, y: f64, radius: f64) needs { Draw } {
+    Draw.new_path(cr)
+    Draw.arc(cr, x, y, radius, 0.0, FULL_TURN)
+    Draw.fill(cr)
+}
+
+priv fn stroke_line(cr: u64, x1: f64, y1: f64, x2: f64, y2: f64) needs { Draw } {
+    Draw.move_to(cr, x1, y1)
+    Draw.line_to(cr, x2, y2)
+    Draw.stroke(cr)
+}
+
+/// What is left of `x` after whole multiples of `size`, never negative.
+priv fn wrap(x: f64, size: f64) -> f64 {
+    let r = x - (x / size).to_i64().to_f64() * size
+    if r < 0.0 { r + size } else { r }
+}
+
+/// Goes from 0 up to 1 and back as `x` goes from 0 to 1.
+priv fn swing(x: f64) -> f64 { let f = wrap(x, 1.0); if f < 0.5 { f * 2.0 } else { 2.0 - f * 2.0 } }
+
+priv fn draw_artery(cr: u64, k: Track) needs { Draw } {
+    let r = k.runner
+    let width = artery.runner.WIDTH
+    // Plasma drifting far behind, slower than the wall.
+    if r.phase != .Waiting {
+        use_ink(cr, k.quiet, 0.13)
+        for i in 0..6u64 {
+            let n = i.to_f64()
+            dot(cr, wrap(n * 131.0 - r.distance * 0.22, width + 40.0) - 20.0, 26.0 + wrap(n * 37.0, 78.0), 3.0 + wrap(n * 1.7, 4.0))
+        }
+    }
+    // Each heartbeat runs along the wall as a bright bulge, drawn below the surface to keep it clear of obstacles.
+    let beat = wrap(r.beats, 1.0) * (width + 160.0) - 80.0
+    Draw.line_cap(cr, 1)
+    Draw.line_width(cr, 2.0)
+    use_ink(cr, k.quiet, 0.55)
+    stroke_line(cr, 1.0, FLOOR + 1.0, width - 1.0, FLOOR + 1.0)
+    if r.phase == .Running {
+        use_ink(cr, k.pulse, 0.9)
+        Draw.move_to(cr, beat - 46.0, FLOOR + 1.0)
+        Draw.curve_to(cr, beat - 20.0, FLOOR + 1.0, beat - 14.0, FLOOR + 10.0, beat, FLOOR + 10.0)
+        Draw.curve_to(cr, beat + 14.0, FLOOR + 10.0, beat + 20.0, FLOOR + 1.0, beat + 46.0, FLOOR + 1.0)
+        Draw.stroke(cr)
+    }
+    // Grain in the wall shows the speed.
+    use_ink(cr, k.quiet, 0.35)
+    Draw.line_width(cr, 1.5)
+    for i in 0..13u64 {
+        let n = i.to_f64()
+        let x = wrap(n * 53.0 - r.distance, width + 30.0) - 15.0
+        let y = FLOOR + 9.0 + wrap(n * 5.3, 11.0)
+        if x > 2.0 && x < width - 14.0 { stroke_line(cr, x, y, x + 3.0 + wrap(n * 3.1, 7.0), y) }
+    }
+}
+
+priv fn draw_cell(cr: u64, k: Track) needs { Draw } {
+    let r = k.runner
+    let over = r.phase == .Over
+    let ducking = r.ducking && r.y == 0.0
+    let airborne = r.y > 0.0
+    Draw.save(cr)
+    Draw.translate(cr, artery.runner.CELL_X + artery.runner.CELL_WIDTH / 2.0, FLOOR - r.y)
+    // Legs: a scissor step on the ground, tucked in the air.
+    let step = swing(r.distance / 46.0) * 2.0 - 1.0
+    let hip = if ducking { 5.0 } else { 9.0 }
+    use_ink(cr, mix(k.pulse, k.ground, 0.25), 1.0)
+    Draw.line_cap(cr, 1)
+    Draw.line_width(cr, 3.0)
+    if airborne {
+        stroke_line(cr, -4.0, -hip, -8.0, -3.0)
+        stroke_line(cr, 4.0, -hip, 7.0, -4.0)
+    } else if r.phase == .Running {
+        stroke_line(cr, -3.0, -hip, -3.0 - step * 6.0, if step > 0.0 { -1.5 } else { -3.5 })
+        stroke_line(cr, 3.0, -hip, 3.0 + step * 6.0, if step > 0.0 { -3.5 } else { -1.5 })
+    } else {
+        stroke_line(cr, -4.5, -hip, -4.5, -1.5)
+        stroke_line(cr, 4.5, -hip, 4.5, -1.5)
+    }
+    // Stretches in the air, squashes on landing.
+    let wide = if ducking { 1.22 } else if airborne { 0.95 } else { 1.0 + r.squash * 0.14 }
+    let tall = if ducking { 0.62 } else if airborne { 1.06 } else { 1.0 - r.squash * 0.18 }
+    Draw.translate(cr, 0.0, -hip + 3.0)
+    Draw.scale(cr, wide, tall)
+    use_ink(cr, k.pulse, 1.0)
+    dot(cr, 0.0, -13.0, 13.0)
+    // The dip in the middle that makes it a red blood cell.
+    use_ink(cr, mix(k.pulse, k.ground, 0.34), 1.0)
+    dot(cr, -2.0, -12.0, 6.5)
+    use_ink(cr, Ink { r: 1.0, g: 0.96, b: 0.93 }, 1.0)
+    if over {
+        Draw.line_width(cr, 1.8)
+        for x in [2.5f64, 8.5] {
+            stroke_line(cr, x - 1.8, -17.8, x + 1.8, -14.2)
+            stroke_line(cr, x + 1.8, -17.8, x - 1.8, -14.2)
+        }
+    } else {
+        dot(cr, 2.5, -16.0, 2.7)
+        dot(cr, 8.5, -16.0, 2.7)
+        use_ink(cr, Ink { r: 0.1, g: 0.03, b: 0.04 }, 1.0)
+        dot(cr, 3.4, -15.8, 1.3)
+        dot(cr, 9.4, -15.8, 1.3)
+    }
+    Draw.restore(cr)
+}
+
+/// A pile of cells stuck together, held by threads of fibrin.
+priv fn draw_clot(cr: u64, k: Track, o: artery.runner.Obstacle) needs { Draw } {
+    let rows: Vec<u64> = match o.kind { .TallClot => [2, 2, 1], .Clump => [4, 3], _ => [2, 1] }
+    let body = mix(mix(k.quiet, k.pulse, 0.6), k.ground, 0.32)
+    let radius: f64 = 8.2
+    let middle = o.x + o.width / 2.0
+    for r in 0..rows.len() {
+        let y = FLOOR - radius - r.to_f64() * 12.6
+        let n = rows[r].to_f64()
+        for i in 0..rows[r] {
+            // Rows of the same width lean, so a pile never looks built.
+            let lean = if r == 1 && rows[r] == rows[0] { 2.5 } else { 0.0 - 0.6 * r.to_f64() }
+            let x = middle + (i.to_f64() - (n - 1.0) / 2.0) * 14.6 + lean
+            use_ink(cr, k.ground, 1.0)
+            dot(cr, x, y, radius + 1.3)
+            use_ink(cr, body, 1.0)
+            dot(cr, x, y, radius)
+            use_ink(cr, mix(body, k.ground, 0.38), 1.0)
+            dot(cr, x + 0.6, y + 0.4, radius * 0.46)
+        }
+    }
+    use_ink(cr, k.quiet, 0.55)
+    Draw.line_width(cr, 1.0)
+    stroke_line(cr, o.x + 1.0, FLOOR - 4.0, middle + 5.0, FLOOR - o.height + 5.0)
+    stroke_line(cr, o.x + o.width - 1.0, FLOOR - 6.0, middle - 6.0, FLOOR - o.height + 9.0)
+}
+
+priv fn draw_virus(cr: u64, k: Track, o: artery.runner.Obstacle) needs { Draw } {
+    let bob = (swing(o.x / 90.0) - 0.5) * 5.0
+    Draw.save(cr)
+    Draw.translate(cr, o.x + o.width / 2.0, FLOOR - o.y - o.height / 2.0 + bob)
+    Draw.rotate(cr, o.x / 70.0)
+    use_ink(cr, k.text, 0.9)
+    Draw.line_width(cr, 1.8)
+    for _ in 0..8u64 {
+        stroke_line(cr, 0.0, 0.0, 12.5, 0.0)
+        dot(cr, 13.0, 0.0, 2.1)
+        Draw.rotate(cr, FULL_TURN / 8.0)
+    }
+    use_ink(cr, mix(k.text, k.ground, 0.18), 1.0)
+    dot(cr, 0.0, 0.0, 9.0)
+    use_ink(cr, k.ground, 0.75)
+    dot(cr, -3.0, -2.0, 1.9)
+    dot(cr, 3.2, 1.0, 2.3)
+    dot(cr, -1.0, 4.2, 1.3)
+    Draw.restore(cr)
+}
+
+priv fn number(n: u64, before: str) -> std.ffi.CStr needs { std.mem.Arena } {
+    let digits = "$n"
+    while digits.len() < 5 { digits = "0$digits" }
+    c("$before$digits")
+}
+
+priv fn draw_score(cr: u64, k: Track) needs { Draw, std.mem.Arena } {
+    let score = k.runner.score()
+    Draw.font(cr, c"monospace", 0, 0)
+    Draw.font_size(cr, 14.0)
+    if k.runner.best > 0 {
+        use_ink(cr, k.quiet, 0.8)
+        Draw.move_to(cr, artery.runner.WIDTH - 168.0, 14.0)
+        Draw.text(cr, number(k.runner.best, "best "))
+    }
+    // Every hundred points glows for a moment.
+    let glow = score >= 100 && score % 100 < 8 && k.runner.phase == .Running
+    use_ink(cr, if glow { k.pulse } else { k.text }, 1.0)
+    Draw.move_to(cr, artery.runner.WIDTH - 46.0, 14.0)
+    Draw.text(cr, number(score, ""))
+}

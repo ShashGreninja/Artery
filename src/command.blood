@@ -9,7 +9,7 @@ pub enum Command {
     Back, Forward, Reload, ReloadFresh, Stop
     Bookmark, ToggleMute, ToggleBlocking
     ZoomIn, ZoomOut, ZoomReset, Fullscreen
-    PrivateWindow, Quit
+    PrivateWindow, Play, Quit
     UseTheme { index: u64 }
     UseEngine { index: u64 }
 }
@@ -40,6 +40,7 @@ pub fn commands() -> Vec<CommandInfo> {
         CommandInfo { name: "Reset zoom", keys: "Ctrl+0", command: .ZoomReset },
         CommandInfo { name: "Full screen", keys: "F11", command: .Fullscreen },
         CommandInfo { name: "New private window", keys: "Ctrl+Shift+N", command: .PrivateWindow },
+        CommandInfo { name: "Run, little cell", keys: "Space on the start page", command: .Play },
         CommandInfo { name: "Quit", keys: "Ctrl+Q", command: .Quit },
     ]
     all
@@ -54,6 +55,7 @@ pub const ALT: u32 = 8
 pub const KEY_ESCAPE: u32 = 0xff1b
 pub const KEY_ENTER: u32 = 0xff0d
 pub const KEY_KEYPAD_ENTER: u32 = 0xff8d
+pub const KEY_SPACE: u32 = 0x20
 pub const KEY_UP: u32 = 0xff52
 pub const KEY_DOWN: u32 = 0xff54
 priv const KEY_LEFT: u32 = 0xff51

@@ -22,7 +22,7 @@ priv fn page(t: artery.theme.Theme, title: str, body: str) -> str {
 pub fn failed(t: artery.theme.Theme, url: str, reason: str) -> str {
     let site = escape(artery.address.host(url))
     let body = "<h1>Can’t reach $site</h1><p>Check the address and your connection, then try again.</p><p><small>${escape(reason)}</small></p>"
-    body.push("<a href=\"${escape(url)}\">Try again</a>")
+    body.push("<a href=\"${escape(url)}\">Try again</a><p><small>Or press Space for a run while you wait.</small></p>")
     page(t, "Can’t reach $site", body)
 }
 

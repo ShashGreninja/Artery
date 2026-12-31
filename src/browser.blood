@@ -21,6 +21,8 @@ pub struct Tab {
     muted: bool
     /// Showing one of Artery's own error pages.
     broken: bool
+    /// One of those pages is on its way in, so the next load to start is Artery's.
+    explaining: bool
     /// The last address written to history.
     recorded: str
     /// When the tab was last in front, in seconds.
@@ -71,6 +73,9 @@ pub struct Browser {
     find_open: bool
     downloads: Vec<Download>
     toasts: u64
+    /// The runner on the start page.
+    track: u64
+    playing: bool
     tabs_changed: bool
     quitting: bool
     // WebKit objects, made when the first page opens.
@@ -89,10 +94,12 @@ pub fn Browser.new(mailbox: u64, w: Window, private: bool, move folders: Folders
     w.use_theme(artery.theme.all()[theme])
     let engine = artery.address.find_engine(settings.engine)
     w.name_engine(artery.address.engines()[engine].name)
+    let track = new_track(w.track, mailbox, artery.theme.all()[theme], std.sys.Clock.now())
+    std.hot.with_box_mut<Mailbox, ()>(mailbox) { mut m => m.track = track }
     Browser {
         mailbox, w, private, folders, settings, theme, engine, tabs: [], front: 0, next_id: 1, closed: [], bookmarks
         history: [], history_ready: false, items: [], chosen: 0, panel: .Closed, typed: false, find_open: false
-        downloads: [], toasts: 0, tabs_changed: false, quitting: false
+        downloads: [], toasts: 0, track, playing: false, tabs_changed: false, quitting: false
         session: 0, content: 0, view_settings: 0, filters: 0, filters_ready: false, reload_when_ready: false
     }
 }
@@ -108,7 +115,7 @@ priv fn Browser.insert_tab(mut b: Browser, at: u64, url: str, title: str) needs 
     Gtk.box_reorder_after(b.w.tabs, button.root, after)
     let tab = Tab {
         id: b.next_id, view: 0, saved: 0, url: url.clone(), title: title.clone(), waiting: false, loading: false, linked: false
-        playing: false, muted: false, broken: false, recorded: "", used: seconds(), button
+        playing: false, muted: false, broken: false, explaining: false, recorded: "", used: seconds(), button
     }
     b.next_id += 1
     b.tabs.insert(at, move tab) catch { std.NotFound { .. } => return }
@@ -159,6 +166,7 @@ priv fn Browser.save_tabs(mut b: Browser) needs { Machine } {
 
 /// Brings the tab at `at` to the front, waking it if it sleeps.
 pub fn Browser.show(mut b: Browser, at: u64) needs { Native, Machine } {
+    b.end_game()
     if b.front < b.tabs.len() {
         set_class(b.tabs[b.front].button.root, c"active", false)
         b.tabs[b.front].used = seconds()
@@ -180,6 +188,7 @@ pub fn Browser.show(mut b: Browser, at: u64) needs { Native, Machine } {
         let _ = Gtk.grab_focus(b.tabs[at].view)
     }
     b.refresh_bar()
+    b.tell_callbacks()
 }
 
 pub fn Browser.close_tab(mut b: Browser, at: u64) needs { Native, Machine } {
@@ -292,6 +301,7 @@ pub fn Browser.go(mut b: Browser, at: u64, url: str) needs { Native, Machine } {
     if b.tabs[at].view == 0 { b.wake(at) } else { b.begin(at) }
     b.show_title(at)
     if at == b.front {
+        b.end_game()
         b.typed = false
         b.close_panel()
         Gtk.stack_show(b.w.stack, b.tabs[at].view)
@@ -352,9 +362,10 @@ priv fn Browser.sleep_unused(mut b: Browser) needs { Native, std.sys.Clock } {
 priv fn Browser.explain(mut b: Browser, view: u64, url: str, html: str) needs { Native, Machine } {
     if b.tab_with_view(view) is .Some(at) {
         b.tabs[at].broken = true
+        b.tabs[at].explaining = true
         b.tabs[at].url = url.clone()
         Web.view_load_page(view, c(html), c(url), 0)
-        if at == b.front { b.refresh_bar() }
+        if at == b.front { b.refresh_bar(); b.tell_callbacks() }
     }
 }
 
@@ -457,7 +468,17 @@ pub fn Browser.toast(mut b: Browser, text: str) needs { Native } {
 priv fn Browser.tell_callbacks(b: Browser) {
     let open = b.panel != .Closed
     let wanted = open || b.find_open || b.typed
-    std.hot.with_box_mut<Mailbox, ()>(b.mailbox) { mut m => m.panel_open = open; m.escape_wanted = wanted }
+    let t = b.tabs[b.front]
+    let search = if t.view == 0 && t.url.is_empty() && !b.playing { b.w.search } else { 0 }
+    let stranded = t.broken && !wanted && !b.playing
+    let playing = b.playing && !open
+    std.hot.with_box_mut<Mailbox, ()>(b.mailbox) { mut m =>
+        m.panel_open = open
+        m.escape_wanted = wanted
+        m.start_search = search
+        m.stranded = stranded
+        m.playing = playing
+    }
 }
 
 pub fn Browser.close_panel(mut b: Browser) needs { Native } {
@@ -563,6 +584,34 @@ priv fn Browser.open_outside(mut b: Browser, url: str) needs { Native } {
     if GLib.open_with_default(c(url), 0, 0) == 0 { b.toast("No app is set up to open this") }
 }
 
+// ---------------------------------------------------------------- the runner
+
+/// Starts a run on the start page, over whatever the tab was showing.
+priv fn Browser.play(mut b: Browser) needs { Native, Machine } {
+    if !b.playing {
+        b.close_find()
+        b.typed = false
+        b.playing = true
+        if !b.private { set_best(b.track, std.num.parse_u64(artery.store.load("${b.folders.data}/best-run").trim()) ?? 0) }
+        Gtk.stack_show(b.w.stack, b.w.start)
+        set_class(b.w.start, c"playing", true)
+        Gtk.label_set_text(b.w.hint, c"Space to jump   ·   Down to duck   ·   Esc to leave")
+    }
+    b.close_panel()
+    let _ = Gtk.grab_focus(b.w.track)
+    press_track(b.track)
+}
+
+/// Puts the start page back as it was.
+priv fn Browser.end_game(mut b: Browser) needs { Native } {
+    if !b.playing { return }
+    b.playing = false
+    rest_track(b.track)
+    set_class(b.w.start, c"playing", false)
+    Gtk.label_set_text(b.w.hint, c(idle_hint(b.private)))
+    b.tell_callbacks()
+}
+
 // ---------------------------------------------------------------- find
 
 priv fn Browser.close_find(mut b: Browser) needs { Native } {
@@ -648,6 +697,7 @@ pub fn Browser.run(mut b: Browser, command: Command) needs { Native, Machine } {
             if Gtk.window_is_fullscreen(b.w.window) != 0 { Gtk.window_unfullscreen(b.w.window) } else { Gtk.window_fullscreen(b.w.window) }
         }
         .PrivateWindow => b.open_private()
+        .Play => b.play()
         .Quit => b.quitting = true
         .UseTheme { index } => {
             let themes = artery.theme.all()
@@ -655,6 +705,7 @@ pub fn Browser.run(mut b: Browser, command: Command) needs { Native, Machine } {
             b.theme = index
             b.settings.theme = themes[index].name.clone()
             b.w.use_theme(themes[index])
+            paint_track(b.track, themes[index])
             for t in b.tabs { if t.view != 0 { b.paint_view(t.view) } }
             b.save_settings()
         }
@@ -772,7 +823,13 @@ pub fn Browser.handle(mut b: Browser, move event: Event) needs { Native, Machine
         }
         .Escape => b.escape()
         .FocusMoved => b.focus_moved()
-        .ViewChanged { view } | .Loaded { view, .. } => if b.tab_with_view(view) is .Some(at) { b.view_changed(at) }
+        .Loaded { view, stage } => if b.tab_with_view(view) is .Some(at) {
+            // A link on an error page leads back to real pages.
+            if stage == 0 { if b.tabs[at].explaining { b.tabs[at].explaining = false } else { b.tabs[at].broken = false } }
+            if at == b.front { b.tell_callbacks() }
+            b.view_changed(at)
+        }
+        .ViewChanged { view } => if b.tab_with_view(view) is .Some(at) { b.view_changed(at) }
         .LoadFailed { view, url, reason } => { let html = artery.pages.failed(artery.theme.all()[b.theme], url, reason); b.explain(view, url, html) }
         .Untrusted { view, url } => { let html = artery.pages.untrusted(artery.theme.all()[b.theme], url); b.explain(view, url, html) }
         .Crashed { view } => if b.tab_with_view(view) is .Some(at) {
@@ -837,11 +894,18 @@ pub fn Browser.handle(mut b: Browser, move event: Event) needs { Native, Machine
             Gtk.label_set_text(b.w.find_count, c(if count == 0 { "No matches" } else if count == 1 { "1 match" } else { "$count matches" }))
         }
         .Ready => {
+            start_drawing(b.track, b.w.track)
+            b.tell_callbacks()
             // An empty tab is already on show, and may have typing in it by now.
             let at = b.front
             if !b.tabs[at].url.is_empty() && b.tabs[at].view == 0 { b.show(at) }
         }
         .Tick => { b.sleep_unused(); if b.tabs_changed { b.save_tabs() } }
+        .RunOver => {
+            Gtk.label_set_text(b.w.hint, c"Space to run again   ·   Esc to leave")
+            if !b.private { artery.store.save("${b.folders.data}/best-run", "${best_of(b.track)}\n") }
+        }
+        .LeaveGame => { let at = b.front; b.show(at) }
         .ToastOver => { b.toasts -= 1; if b.toasts == 0 { Gtk.set_visible(b.w.toast, 0) } }
     }
 }

@@ -56,7 +56,7 @@ priv fn hand_over(app: u64, urls: Vec<str>) -> bool needs { GLib, std.mem.Arena 
 }
 
 /// Waits for events and hands each one to the browser until it quits.
-priv fn main_loop(mut b: Browser) needs { Gtk, GLib, Web, Calls, Machine } {
+priv fn main_loop(mut b: Browser) needs { Gtk, GLib, Web, Calls, Draw, Machine } {
     while !b.quitting {
         let _ = GLib.iterate(0, 1)
         let m = std.hot.box_take<Mailbox>(b.mailbox)
@@ -68,7 +68,7 @@ priv fn main_loop(mut b: Browser) needs { Gtk, GLib, Web, Calls, Machine } {
 }
 
 pub fn main() -> u8 {
-    provide { Gtk, GLib, Web, Calls, std.sys.Host } {
+    provide { Gtk, GLib, Web, Calls, Draw, std.sys.Host } {
         let options = read_options(std.os.args())
         if options.bad == "--version" { return say("artery $VERSION") }
         if options.bad == "--help" || options.bad == "-h" { return say(HELP) }
