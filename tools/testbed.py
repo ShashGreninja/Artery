@@ -23,7 +23,7 @@ MODS = {"ctrl": 0xFFE3, "shift": 0xFFE1, "alt": 0xFFE9, "super": 0xFFEB}
 KEYS = {"enter": 0xFF0D, "esc": 0xFF1B, "tab": 0xFF09, "backspace": 0xFF08, "delete": 0xFFFF,
         "up": 0xFF52, "down": 0xFF54, "left": 0xFF51, "right": 0xFF53, "space": 0x20,
         "pageup": 0xFF55, "pagedown": 0xFF56, "home": 0xFF50, "end": 0xFF57,
-        "plus": 0x2B, "minus": 0x2D, **{f"f{i}": 0xFFBD + i for i in range(1, 13)}}
+        "plus": 0x2B, "slash": 0x2F, "minus": 0x2D, **{f"f{i}": 0xFFBD + i for i in range(1, 13)}}
 BUTTONS = {"left": 0x110, "right": 0x111, "middle": 0x112}
 
 

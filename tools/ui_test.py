@@ -64,6 +64,17 @@ PAGES = {
     "/camera": f"<title>Camera</title>{SAY}<body style='margin:0'><button id=b style='width:100%;height:600px'>call</button><script>b.onclick=()=>navigator.mediaDevices.getUserMedia({{video:true,audio:true}}).then(s=>say('got '+s.getTracks().length),e=>say('refused '+e.name));navigator.permissions.query({{name:'camera'}}).then(p=>say('state '+p.state))</script>",
     "/where": f"<title>Where</title>{SAY}<body style='margin:0'><button id=b style='width:100%;height:600px'>find</button><script>b.onclick=()=>navigator.geolocation.getCurrentPosition(()=>say('found'),e=>say('refused '+e.code))</script>",
     "/keeps": f"<title>Keeps capillarymark</title>{SAY}<script>localStorage.x='capillarymark';document.cookie='c=capillarymark;max-age=9999';caches.open('capillarymark');indexedDB.open('capillarymark');say('kept '+localStorage.x)</script>",
+    "/form": f"""<title>Form</title>{SAY}<style>body{{margin:20px;font-size:20px}}button,select,input,a{{font-size:20px;margin:6px}}</style>
+        <button aria-label='More options' onclick="say('pressed more')">⋮</button> <button onclick="say('pressed menu')">Menu</button>
+        <form onsubmit="say('sent '+who.value+' '+land.value+' '+ok.checked);return false"><button type=button onclick="say('pressed delete')">Delete account</button>
+        <label>Email <input id=who autofocus></label> <label>Country <select id=land><option>Chad<option>Peru<option>Togo</select></label>
+        <label><input type=checkbox id=ok onchange="say('ticked '+ok.checked)"> I agree</label> <button>Done</button></form>
+        <p><button onclick="say('row 1')">Pick</button> <button onclick="say('row 2')">Pick</button><p><button onclick="say('row 3')">Pick</button> <button onclick="say('row 4')">Pick</button>
+        <p><button disabled onclick="say('pressed off')">Offline</button> <button id=swap onclick="say('pressed '+swap.textContent)">Archive</button>
+        <a href=/two>Next page</a> <span style='position:relative'><button onclick="say('pressed covered')">Hidden thing</button><i style='position:absolute;inset:-9px;background:#ccc'></i></span>
+        <div id=shadow></div><iframe srcdoc="<button onclick='parent.fetch(`/say?pressed inside`)'>Accept cookies</button>" style='height:60px'></iframe>
+        <div style='height:2500px'></div><button onclick="say('pressed far')">Far away</button><div style='height:600px'></div>
+        <script>onkeydown=e=>say('key '+e.key);addEventListener('pageshow',()=>say('form ready'))</script>""",
     "/keys": f"<title>Keys</title>{SAY}<body><input id=i autofocus><script>i.oninput=()=>say('typed '+i.value);onkeydown=e=>{{if(e.key=='Escape')say('escape')}}</script>",
 }
 
@@ -401,6 +412,77 @@ def test_plain_pages_are_readable():
     a = Artery(BASE + "/plain"); wait(lambda: "/plain" in paths(), "the page"); time.sleep(1.2)
     shot = f"{a.profile}/shot.png"; testbed.ask(["shot", shot]); assert Image.open(shot).convert("RGB").getpixel((600, 500)) == (255, 255, 255), "a page without colours of its own should be white"; a.quit()
 
+
+def form():
+    a = Artery(BASE + "/form"); wait(lambda: said("form ready"), "the form"); painted(); return a
+
+def name_it(a, text, *then):
+    """Ctrl+Space, a name, and then what to press."""
+    a.key("ctrl+space"); time.sleep(0.35)
+    if text: a.type(text); time.sleep(0.15)
+    if then: a.key(*then)
+
+def test_names_press_buttons_from_a_text_box():
+    a = form(); a.type("me"); wait(lambda: said("key e"), "typing in the box"); seen.clear()
+    name_it(a, "done", "enter"); wait(lambda: said("sent me Chad false"), "Done to be pressed")
+    assert not any(k.startswith("key ") and k != "key Control" for k in says()), f"keys reached the page: {says()}"
+    seen.clear(); name_it(a, "", "enter"); wait(lambda: said("sent me"), "the form's own button, with nothing typed")
+    a.type("!"); wait(lambda: said("key !"), "the page to have the keyboard back"); a.quit()
+
+def test_names_wait_for_a_busy_page():
+    PAGES["/busy"] = f"<title>Busy</title>{SAY}<body><button onclick=\"say('pressed one')\">Only</button><button onclick=\"say('pressed two')\">Twin</button><button onclick=\"say('pressed two')\">Twin</button><script>addEventListener('pageshow',()=>say('busy ready'));onkeydown=()=>{{const t=Date.now();while(Date.now()-t<1200);}}</script>"
+    a = Artery(BASE + "/busy"); wait(lambda: said("busy ready"), "the page"); painted()
+    a.key("ctrl+space"); a.type("only"); a.key("enter"); wait(lambda: said("pressed one"), "Enter to be kept until the page answers"); time.sleep(0.3)
+    a.key("ctrl+space"); a.type("twin"); a.key("enter"); time.sleep(2); assert not said("pressed two"), "it should show both first"
+    a.key("enter"); wait(lambda: said("pressed two"), "the highlighted one"); a.quit()
+
+def test_names_arrows_and_tab_choose_between_matches():
+    a = form()
+    for keys, row in ((["enter"], 1), (["right", "enter"], 2), (["down", "enter"], 3), (["down", "right", "enter"], 4), (["tab", "tab", "enter"], 3), (["shift+tab", "enter"], 4), (["right", "down", "up", "enter"], 2)):
+        seen.clear(); name_it(a, "pick", *keys); wait(lambda: said("row "), f"{keys}"); assert said(f"row {row}"), (keys, says())
+    a.quit()
+
+def test_names_find_icons_and_what_is_below():
+    a = form(); name_it(a, "more", "enter"); wait(lambda: said("pressed more"), "an icon button by its hidden name")
+    name_it(a, "far"); time.sleep(0.7); a.key("enter"); wait(lambda: said("pressed far"), "a button far down the page"); a.quit()
+
+def test_names_fill_in_a_form():
+    a = form(); name_it(a, "i agree", "shift+enter"); wait(lambda: said("ticked true"), "the box to be ticked"); time.sleep(0.5)
+    a.type("email"); time.sleep(0.15); a.key("enter"); time.sleep(0.3); a.type("you"); wait(lambda: said("key u"), "typing into the named box")
+    name_it(a, "country", "enter"); time.sleep(0.8); a.key("down", "enter"); time.sleep(0.5)
+    name_it(a, "done", "enter"); wait(lambda: said("sent "), "the form"); assert said("sent you Peru true"), says(); a.quit()
+
+def test_names_never_press_the_wrong_thing():
+    a = form(); seen.clear()
+    for text in ("offline", "hidden", "nothing like this"): name_it(a, text, "enter"); time.sleep(0.3); a.key("esc")
+    a.open("/form"); wait(lambda: said("form ready"), "the form again"); painted(); seen.clear()
+    name_it(a, "delete", "backspace", "esc"); a.type("x"); wait(lambda: said("key x"), "Escape to hand the keyboard back")
+    assert not said("pressed") and not said("sent"), says(); a.quit()
+
+def test_names_notice_a_button_that_changed():
+    PAGES["/swap"] = f"<title>Swap</title>{SAY}<body><button id=b onclick=\"say('pressed '+b.textContent)\">Archive</button><script>addEventListener('pageshow',()=>say('swap ready'));onblur=0;fetch('/hold').then(()=>0);setTimeout(()=>{{b.textContent='Erase'}},SWAP)</script>".replace("SWAP", "2600")
+    a = Artery(BASE + "/swap"); wait(lambda: said("swap ready"), "the page"); t = time.time(); painted()
+    name_it(a, "archive"); time.sleep(max(0, 2.62 - (time.time() - t))); a.key("enter"); time.sleep(0.6)
+    assert not said("pressed Erase"), says(); a.quit()
+
+def test_names_wait_for_a_button_still_to_come():
+    PAGES["/late"] = f"<title>Late</title>{SAY}<body><p>wait<script>addEventListener('pageshow',()=>say('late ready'));setTimeout(()=>{{document.body.innerHTML='<button onclick=\"say(1+`st`)\">Finish</button>';say('it came')}},2500)</script>"
+    a = Artery(BASE + "/late"); wait(lambda: said("late ready"), "the page"); painted(); name_it(a, "finish")
+    wait(lambda: said("it came"), "the button"); time.sleep(1.3); a.key("enter"); wait(lambda: said("1st"), "the button to be highlighted and pressed"); a.quit()
+
+def test_names_open_links_in_front_and_behind():
+    a = form(); name_it(a, "next", "ctrl+enter"); wait(lambda: said("two shown"), "a tab behind"); time.sleep(0.3)
+    seen.clear(); name_it(a, "menu", "enter"); wait(lambda: said("pressed menu"), "the first page to still be in front")
+    name_it(a, "next", "enter"); wait(lambda: said("two shown"), "the link to be followed"); a.quit()
+    assert a.saved("tabs").count("Page two") == 2 and a.saved("tabs").startswith("front\t0"), a.saved("tabs")
+
+def test_names_reach_into_embedded_pages():
+    a = form(); name_it(a, "accept", "enter"); wait(lambda: said("pressed inside"), "a button in an embedded page"); a.quit()
+
+def test_shortcut_sheet_opens_and_goes_away():
+    a = form(); seen.clear(); a.key("ctrl+slash"); time.sleep(0.4); a.key("z"); time.sleep(0.2); assert not said("key z"), "the sheet should take the key"
+    a.type("y"); wait(lambda: said("key y"), "the keyboard to return")
+    a.key("ctrl+slash"); time.sleep(0.3); a.key("ctrl+t"); time.sleep(0.4); a.quit()
 
 if __name__ == "__main__":
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pages); server.daemon_threads = True
