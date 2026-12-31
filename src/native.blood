@@ -29,6 +29,7 @@ pub extern service Gtk {
     fn stack_show(stack: u64, child: u64) = "gtk_stack_set_visible_child"
     fn overlay_new() -> u64 = "gtk_overlay_new"
     fn overlay_set_child(overlay: u64, child: u64) = "gtk_overlay_set_child"
+    fn overlay_remove(overlay: u64, child: u64) = "gtk_overlay_remove_overlay"
     fn overlay_add(overlay: u64, child: u64) = "gtk_overlay_add_overlay"
     fn scrolled_new() -> u64 = "gtk_scrolled_window_new"
     fn scrolled_set_child(scrolled: u64, child: u64) = "gtk_scrolled_window_set_child"
@@ -179,6 +180,7 @@ pub extern service Web {
 
     fn view_type() -> u64 = "webkit_web_view_get_type"
     fn view_load(view: u64, uri: std.ffi.CStr) = "webkit_web_view_load_uri"
+    fn view_load_request(view: u64, request: u64) = "webkit_web_view_load_request"
     fn view_load_page(view: u64, html: std.ffi.CStr, uri: std.ffi.CStr, base: u64) = "webkit_web_view_load_alternate_html"
     fn view_reload(view: u64) = "webkit_web_view_reload"
     fn view_reload_fresh(view: u64) = "webkit_web_view_reload_bypass_cache"

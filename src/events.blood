@@ -20,6 +20,9 @@ pub enum Event {
     Popup { view: u64, opener: u64 }
     OpenBehind { url: str }
     OpenOutside { url: str }
+    /// Look at a page over this one.
+    Peek { url: str }
+    PeekLeft
     /// Another launch of Artery handed over; an empty address means just come to the front.
     OpenHere { url: str }
     FilterLoaded { store: u64, result: u64 }
@@ -55,9 +58,11 @@ pub struct Mailbox {
     pub start_search: u64
     /// Showing a page that could not load, where Space also starts the runner.
     pub stranded: bool
+    /// The view floating over the page; 0 when there is none.
+    pub peek: u64
 }
 
-pub fn Mailbox.new() -> Mailbox { Mailbox { events: [], quiet: false, panel_open: false, escape_wanted: false, track: 0, playing: false, start_search: 0, stranded: false } }
+pub fn Mailbox.new() -> Mailbox { Mailbox { events: [], quiet: false, panel_open: false, escape_wanted: false, track: 0, playing: false, start_search: 0, stranded: false, peek: 0 } }
 
 /// Addresses of the callbacks below, for handing to C.
 pub extern service Calls {
@@ -89,6 +94,7 @@ pub extern service Calls {
     @c_symbol("artery_on_not_found") fn not_found() -> std.ffi.CFn<fn(u64, u64) -> ()>
     @c_symbol("artery_on_open") fn open() -> std.ffi.CFn<fn(u64, FileList, i32, u64, u64) -> ()>
     @c_symbol("artery_on_activate") fn activate() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("artery_on_shade") fn shade() -> std.ffi.CFn<fn(u64, i32, f64, f64, u64) -> ()>
     @c_symbol("artery_on_ready") fn ready() -> std.ffi.CFn<fn(u64) -> i32>
     @c_symbol("artery_on_tick") fn tick() -> std.ffi.CFn<fn(u64) -> i32>
     @c_symbol("artery_on_toast_over") fn toast_over() -> std.ffi.CFn<fn(u64) -> i32>
@@ -226,7 +232,7 @@ priv fn object_value(object: u64) -> Value needs { GLib } {
 
 /// Decides what a click or a response turns into: a page, a new tab, a download or another program.
 @c_fn("artery_on_policy")
-priv fn on_policy(_view: u64, decision: u64, kind: i32, box: u64) -> i32 needs { Web } {
+priv fn on_policy(view: u64, decision: u64, kind: i32, box: u64) -> i32 needs { Web } {
     if kind == 2 {
         if Web.response_is_page(decision) != 0 && Web.response_is_supported(decision) == 0 {
             Web.decision_download(decision)
@@ -242,14 +248,30 @@ priv fn on_policy(_view: u64, decision: u64, kind: i32, box: u64) -> i32 needs {
         return 1
     }
     let clicked = Web.action_kind(action) == 0
-    let aside = Web.action_button(action) == 2 || Web.action_modifiers(action) & CONTROL != 0
-    if kind == 0 && clicked && aside {
+    let held = Web.action_modifiers(action)
+    let aside = Web.action_button(action) == 2 || held & CONTROL != 0
+    let peek = std.hot.with_box<Mailbox, u64>(box) { m => m.peek }
+    if clicked && view == peek && !aside && kind == 1 {
+        // Links inside the floating page stay inside it.
+        Web.decision_ignore(decision)
+        Web.view_load_request(view, Web.action_request(action))
+        return 1
+    }
+    if clicked && view != peek && !aside && held & SHIFT != 0 {
+        Web.decision_ignore(decision)
+        post(box, .Peek { url: move url })
+        return 1
+    }
+    if clicked && aside {
         Web.decision_ignore(decision)
         post(box, .OpenBehind { url: move url })
         return 1
     }
     0
 }
+
+@c_fn("artery_on_shade")
+priv fn on_shade(_gesture: u64, _presses: i32, _x: f64, _y: f64, box: u64) { post(box, .PeekLeft) }
 
 @c_fn("artery_on_filter_loaded")
 priv fn on_filter_loaded(store: u64, result: u64, box: u64) needs { GLib } { post(box, .FilterLoaded { store, result: GLib.ref(result) }) }

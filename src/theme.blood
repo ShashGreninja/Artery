@@ -96,5 +96,14 @@ entry.unsafe image.left { color: @pulse; }
 .find { padding: 5px; }
 .find button { background: none; border: none; box-shadow: none; color: @quiet; min-width: 28px; min-height: 28px; padding: 0; }
 .find .count { color: @quiet; font-size: 13px; padding: 0 8px; }
+@keyframes rise { from { opacity: 0; transform: translateY(14px) scale(0.985); } to { opacity: 1; transform: none; } }
+@keyframes appear { from { opacity: 0; } to { opacity: 1; } }
+.shade { background: alpha(black, 0.5); animation: appear 140ms ease-out; }
+.peek { background: @raised; border: 1px solid @line; border-radius: 12px; box-shadow: 0 18px 60px alpha(black, 0.55); animation: rise 170ms ease-out; }
+.peek-bar { padding: 6px 6px 6px 14px; border-bottom: 1px solid @line; }
+.peek-bar .detail { color: @quiet; font-size: 13px; }
+.peek-bar button { background: none; border: 1px solid transparent; box-shadow: none; color: @quiet; min-height: 26px; padding: 0 9px; border-radius: 6px; font-weight: normal; }
+.peek-bar button:hover { background: @field; color: @text; }
+.peek-bar button:focus { border-color: @pulse; color: @text; outline: none; }
 .toast { padding: 9px 16px; color: @text; }
 """

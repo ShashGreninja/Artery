@@ -76,6 +76,9 @@ pub struct Browser {
     find_open: bool
     downloads: Vec<Download>
     toasts: u64
+    /// The page floating over the front tab; its `view` is 0 when there is none.
+    peek: Peek
+    peek_broken: bool
     /// The runner on the start page.
     track: u64
     playing: bool
@@ -102,10 +105,12 @@ pub fn Browser.new(mailbox: u64, w: Window, private: bool, move folders: Folders
     Browser {
         mailbox, w, private, folders, settings, theme, engine, tabs: [], front: 0, next_id: 1, closed: [], bookmarks
         history: [], history_ready: false, items: [], chosen: 0, panel: .Closed, typed: false, find_open: false
-        downloads: [], toasts: 0, track, playing: false, tabs_changed: false, quitting: false
+        downloads: [], toasts: 0, peek: NO_PEEK, peek_broken: false, track, playing: false, tabs_changed: false, quitting: false
         session: 0, content: 0, view_settings: 0, filters: 0, filters_ready: false, reload_when_ready: false
     }
 }
+
+priv const NO_PEEK: Peek = Peek { view: 0, shade: 0, frame: 0, title: 0, site: 0, keep: 0, close: 0 }
 
 priv fn seconds() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000000 }
 
@@ -170,6 +175,7 @@ priv fn Browser.save_tabs(mut b: Browser) needs { Machine } {
 /// Brings the tab at `at` to the front, waking it if it sleeps.
 pub fn Browser.show(mut b: Browser, at: u64) needs { Native, Machine } {
     b.end_game()
+    b.close_peek()
     if b.front < b.tabs.len() {
         set_class(b.tabs[b.front].button.root, c"active", false)
         b.tabs[b.front].used = seconds()
@@ -267,8 +273,13 @@ priv fn Browser.use_filters(mut b: Browser, filter: u64) needs { Native, Machine
     if b.reload_when_ready { b.reload_when_ready = false; b.run(.Reload) }
 }
 
-/// Connects a view to the mailbox and puts it in the window.
+/// Connects a view to the mailbox and puts it in the window as a tab's page.
 priv fn Browser.adopt(mut b: Browser, view: u64) needs { Native } {
+    b.listen(view)
+    let _ = Gtk.stack_add(b.w.stack, view)
+}
+
+priv fn Browser.listen(mut b: Browser, view: u64) needs { Native } {
     let m = b.mailbox
     for name in [c"notify::title", c"notify::uri", c"notify::estimated-load-progress", c"notify::is-playing-audio", c"notify::is-muted"] {
         let _ = GLib.connect(view, name, Calls.view_changed().raw(), m, 0, 0)
@@ -284,7 +295,6 @@ priv fn Browser.adopt(mut b: Browser, view: u64) needs { Native } {
     let _ = GLib.connect(finder, c"found-text", Calls.found().raw(), m, 0, 0)
     let _ = GLib.connect(finder, c"failed-to-find-text", Calls.not_found().raw(), m, 0, 0)
     b.paint_view(view)
-    let _ = Gtk.stack_add(b.w.stack, view)
 }
 
 /// Shows the theme's colour until a page paints, instead of a white flash.
@@ -305,6 +315,7 @@ pub fn Browser.go(mut b: Browser, at: u64, url: str) needs { Native, Machine } {
     b.show_title(at)
     if at == b.front {
         b.end_game()
+        b.close_peek()
         b.typed = false
         b.close_panel()
         Gtk.stack_show(b.w.stack, b.tabs[at].view)
@@ -363,6 +374,7 @@ priv fn Browser.sleep_unused(mut b: Browser) needs { Native, std.sys.Clock } {
 
 /// Shows one of Artery's own pages in place of `url`.
 priv fn Browser.explain(mut b: Browser, view: u64, url: str, html: str) needs { Native, Machine } {
+    if view == b.peek.view && view != 0 { b.peek_broken = true; Web.view_load_page(view, c(html), c(url), 0) }
     if b.tab_with_view(view) is .Some(at) {
         b.tabs[at].broken = true
         b.tabs[at].explaining = true
@@ -470,7 +482,8 @@ pub fn Browser.toast(mut b: Browser, text: str) needs { Native } {
 
 priv fn Browser.tell_callbacks(b: Browser) {
     let open = b.panel != .Closed
-    let wanted = open || b.find_open || b.typed
+    let wanted = open || b.find_open || b.typed || b.peek.view != 0
+    let peek = b.peek.view
     let t = b.tabs[b.front]
     let search = if t.view == 0 && t.url.is_empty() && !b.playing { b.w.search } else { 0 }
     let stranded = t.broken && !wanted && !b.playing
@@ -481,6 +494,7 @@ priv fn Browser.tell_callbacks(b: Browser) {
         m.start_search = search
         m.stranded = stranded
         m.playing = playing
+        m.peek = peek
     }
 }
 
@@ -645,6 +659,59 @@ priv fn Browser.open_outside(mut b: Browser, url: str) needs { Native } {
     if GLib.open_with_default(c(url), 0, 0) == 0 { b.toast("No app is set up to open this") }
 }
 
+// ---------------------------------------------------------------- peek
+
+/// Opens `url` in a page floating over the front tab.
+priv fn Browser.open_peek(mut b: Browser, url: str) needs { Native, Machine } {
+    if b.tabs[b.front].view == 0 { return }
+    b.close_peek()
+    b.close_panel()
+    b.close_find()
+    let view = GLib.ref_sink(new_view(0, b.session, b.content, b.view_settings))
+    b.listen(view)
+    b.peek_broken = false
+    b.peek = b.w.open_peek(b.mailbox, view)
+    Gtk.label_set_text(b.peek.site, c(artery.address.site(url)))
+    b.tell_callbacks()
+    Web.view_load(view, c(url))
+}
+
+priv fn Browser.show_peek_title(b: Browser) needs { Native } {
+    let title = text_of(Web.view_title(b.peek.view))
+    let url = text_of(Web.view_url(b.peek.view))
+    if !title.is_empty() { Gtk.label_set_text(b.peek.title, c(title)) }
+    let site = artery.address.site(url)
+    if !site.is_empty() { Gtk.label_set_text(b.peek.site, c(if url.starts_with("http://") { "$site, not private" } else { site })) }
+}
+
+/// Closes the floating page and frees its memory.
+priv fn Browser.close_peek(mut b: Browser) needs { Native } {
+    let p = b.peek
+    if p.view == 0 { return }
+    b.peek = NO_PEEK
+    b.w.close_peek(p)
+    Web.view_end_process(p.view)
+    GLib.unref(p.view)
+    let below = b.tabs[b.front].view
+    if below != 0 { let _ = Gtk.grab_focus(below) }
+    b.tell_callbacks()
+}
+
+/// Turns the floating page into a tab as it is, without loading it again.
+priv fn Browser.keep_peek(mut b: Browser) needs { Native, Machine } {
+    let p = b.peek
+    if p.view == 0 { return }
+    b.peek = NO_PEEK
+    b.w.close_peek(p)
+    let _ = Gtk.stack_add(b.w.stack, p.view)
+    let at = b.front + 1
+    b.insert_tab(at, text_of(Web.view_url(p.view)), text_of(Web.view_title(p.view)))
+    b.tabs[at].view = p.view
+    b.tabs[at].broken = b.peek_broken
+    b.show(at)
+    b.view_changed(at)
+}
+
 // ---------------------------------------------------------------- the runner
 
 /// Starts a run on the start page, over whatever the tab was showing.
@@ -698,6 +765,18 @@ priv fn Browser.find_text(mut b: Browser) needs { Native } {
 pub fn Browser.run(mut b: Browser, command: Command) needs { Native, Machine } {
     let at = b.front
     let view = b.tabs[at].view
+    if b.peek.view != 0 {
+        // These mean the page you are looking at.
+        match command {
+            .Back => { Web.view_back(b.peek.view); return }
+            .Forward => { Web.view_forward(b.peek.view); return }
+            .Reload | .ReloadFresh => { Web.view_reload(b.peek.view); return }
+            .Stop => { Web.view_stop(b.peek.view); return }
+            .CloseTab => { b.close_peek(); return }
+            .Find | .Play => b.close_peek()
+            _ => ()
+        }
+    }
     match command {
         .NewTab => b.new_tab()
         .CloseTab => b.close_tab(at)
@@ -890,15 +969,19 @@ pub fn Browser.handle(mut b: Browser, move event: Event) needs { Native, Machine
             if at == b.front { b.tell_callbacks() }
             b.view_changed(at)
         }
-        .ViewChanged { view } => if b.tab_with_view(view) is .Some(at) { b.view_changed(at) }
+        .ViewChanged { view } => {
+            if b.tab_with_view(view) is .Some(at) { b.view_changed(at) } else if view == b.peek.view { b.show_peek_title() }
+        }
+        .Peek { url } => b.open_peek(url)
+        .PeekLeft => b.close_peek()
         .LoadFailed { view, url, reason } => { let html = artery.pages.failed(artery.theme.all()[b.theme], url, reason); b.explain(view, url, html) }
         .Untrusted { view, url } => { let html = artery.pages.untrusted(artery.theme.all()[b.theme], url); b.explain(view, url, html) }
-        .Crashed { view } => if b.tab_with_view(view) is .Some(at) {
+        .Crashed { view } => if view == b.peek.view { b.close_peek() } else if b.tab_with_view(view) is .Some(at) {
             let url = b.tabs[at].url.clone()
             let html = artery.pages.crashed(artery.theme.all()[b.theme], url)
             b.explain(view, url, html)
         }
-        .ViewClosed { view } => if b.tab_with_view(view) is .Some(at) { b.close_tab(at) }
+        .ViewClosed { view } => if view == b.peek.view { b.close_peek() } else if b.tab_with_view(view) is .Some(at) { b.close_tab(at) }
         .Popup { view, opener } => {
             let at = match b.tab_with_view(opener) { .Some(i) => i + 1, .None => b.tabs.len() }
             b.adopt(view)
@@ -973,6 +1056,10 @@ pub fn Browser.handle(mut b: Browser, move event: Event) needs { Native, Machine
 
 priv fn Browser.pressed(mut b: Browser, widget: u64) needs { Native, Machine } {
     let w = b.w
+    if b.peek.view != 0 {
+        if widget == b.peek.keep { b.keep_peek(); return }
+        if widget == b.peek.close { b.close_peek(); return }
+    }
     if widget == w.back { b.run(.Back); return }
     if widget == w.reload { if b.tabs[b.front].loading { b.run(.Stop) } else { b.run(.Reload) }; return }
     if widget == w.new_tab { b.run(.NewTab); return }
@@ -1031,6 +1118,7 @@ priv fn Browser.escape(mut b: Browser) needs { Native, Machine } {
         let _ = Gtk.grab_focus(if view != 0 { view } else { b.w.search })
         return
     }
+    if b.peek.view != 0 { b.close_peek(); return }
     if b.tabs[b.front].loading { b.run(.Stop) }
 }
 

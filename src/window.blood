@@ -21,6 +21,7 @@ pub struct Window {
     address: u64
     tabs: u64
     new_tab: u64
+    overlay: u64
     stack: u64
     start: u64
     search: u64
@@ -165,7 +166,7 @@ pub fn Window.open(mailbox: u64, private: bool) -> Window needs { Native } {
     let _ = GLib.connect(window, c"notify::focus-widget", Calls.focus().raw(), mailbox, 0, 0)
 
     Window {
-        window, back, reload, address, tabs, new_tab, stack, start, search, hint, track, pulse, panel, panel_entry, panel_list
+        window, back, reload, address, tabs, new_tab, overlay, stack, start, search, hint, track, pulse, panel, panel_entry, panel_list
         find, find_entry, find_count, find_up, find_down, find_close, toast, css
     }
 }
@@ -234,6 +235,54 @@ pub fn Window.add_tab(w: Window, mailbox: u64) -> TabButton needs { Native } {
     Gtk.add_controller(root, middle)
     Gtk.box_append(w.tabs, root)
     TabButton { root, button, title, sound, close }
+}
+
+/// A page floating over another. Made when asked for, and thrown away after.
+@derive(Copy)
+pub struct Peek { view: u64, shade: u64, frame: u64, title: u64, site: u64, keep: u64, close: u64 }
+
+pub fn Window.open_peek(w: Window, mailbox: u64, view: u64) -> Peek needs { Native } {
+    let shade = Gtk.box_new(0, 0)
+    Gtk.add_class(shade, c"shade")
+    let click = Gtk.click_gesture_new()
+    let _ = GLib.connect(click, c"pressed", Calls.shade().raw(), mailbox, 0, 0)
+    Gtk.add_controller(shade, click)
+    let frame = Gtk.box_new(1, 0)
+    Gtk.add_class(frame, c"peek")
+    Gtk.set_margin_top(frame, 26)
+    Gtk.set_margin_bottom(frame, 34)
+    Gtk.set_margin_start(frame, 70)
+    Gtk.set_margin_end(frame, 70)
+    let bar = Gtk.box_new(0, 8)
+    Gtk.add_class(bar, c"peek-bar")
+    let title = Gtk.label_new(c"Loading…")
+    Gtk.label_set_ellipsize(title, ELLIPSIZE_END)
+    Gtk.label_set_xalign(title, 0.0)
+    let site = Gtk.label_new(c"")
+    Gtk.add_class(site, c"detail")
+    Gtk.label_set_ellipsize(site, ELLIPSIZE_END)
+    Gtk.label_set_xalign(site, 0.0)
+    Gtk.set_expand(site, 1)
+    let keep = Gtk.button_new()
+    Gtk.button_set_child(keep, Gtk.label_new(c"Open as tab   ↵"))
+    let _ = GLib.connect(keep, c"clicked", Calls.pressed().raw(), mailbox, 0, 0)
+    let close = icon_button(c"window-close-symbolic", c"Close (Esc)", mailbox)
+    for part in [title, site, keep, close] { Gtk.box_append(bar, part) }
+    Gtk.box_append(frame, bar)
+    Gtk.set_expand_down(view, 1)
+    Gtk.box_append(frame, view)
+    Gtk.overlay_add(w.overlay, shade)
+    Gtk.overlay_add(w.overlay, frame)
+    // The button has the keyboard, so Enter keeps the page until you click into it.
+    let _ = Gtk.grab_focus(keep)
+    Peek { view, shade, frame, title, site, keep, close }
+}
+
+/// Takes the floating page down. The caller still owns its view.
+pub fn Window.close_peek(w: Window, p: Peek) needs { Native } {
+    Gtk.box_remove(p.frame, p.view)
+    Gtk.overlay_remove(w.overlay, p.frame)
+    Gtk.overlay_remove(w.overlay, p.shade)
 }
 
 /// Names the search engine in both search boxes.

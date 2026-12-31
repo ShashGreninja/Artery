@@ -51,6 +51,8 @@ PAGES = {
     "/two": f"<title>Page two</title>{SAY}<script>addEventListener('pageshow',()=>say('two shown'))</script>",
     "/opener": f"<title>Opener</title>{SAY}<body style='margin:0'><button style='width:100%;height:300px' onclick=\"window.open('/popup')\">open</button><script>onmessage=e=>say('from popup: '+e.data)</script>",
     "/popup": "<title>Popup</title><script>opener.postMessage('hello','*');setTimeout(close,300)</script>",
+    "/forms": f"<title>Form</title>{SAY}<body style='margin:0'><form action=/sent><input name=q style='width:100%;height:120px'></form><a href=/two target=_blank style='display:block;height:200px'>new window</a><script>say('form shown')</script>",
+    "/toform": f"<title>To form</title>{SAY}<body style='margin:0'><a href='/forms' style='display:block;height:700px'>form</a><script>say('toform shown')</script>",
     "/dl": "<title>Download</title><body style='margin:0'><a href='/file' style='display:block;height:300px'>get</a>",
     "/file": "0123456789",
     "/video": f"<title>Video</title>{SAY}<body style='margin:0'><video id=v src='/clip.mp4' loop style='width:640px;height:360px' onclick='v.play()'></video><script>setInterval(()=>{{const q=v.getVideoPlaybackQuality();say(JSON.stringify({{t:v.currentTime,frames:q.totalVideoFrames,muted:v.muted}}))}},700)</script>",
@@ -254,6 +256,29 @@ def test_answers_are_copied():
     a.key("ctrl+l"); a.type("18*24"); a.key("enter"); time.sleep(0.3); a.key("ctrl+v"); wait(lambda: said("typed 432"), "the answer to be pasted")
     a.key("ctrl+t"); a.type("(2+3)*4"); a.key("enter"); a.key("ctrl+1"); time.sleep(0.3); a.key("ctrl+a", "ctrl+v"); wait(lambda: said("typed 20"), "an answer from the start page")
     a.quit(); assert not any("find" in p for p in paths())
+
+def shift_click(a, x, y):
+    testbed.ask(["hold", "shift", 1]); a.click(x, y); testbed.ask(["hold", "shift", 0])
+
+def test_peek_opens_over_the_page_and_goes_away():
+    a = Artery(BASE + "/toform"); wait(lambda: said("toform shown"), "the page"); painted()
+    n = len(a.children("WebKitWebProcess")); shift_click(a, 300, 400); wait(lambda: said("form shown"), "the peek"); painted()
+    assert len(a.children("WebKitWebProcess")) > n
+    a.key("esc"); wait(lambda: len(a.children("WebKitWebProcess")) == n, "its process to end")
+    a.quit(); assert "/forms" not in a.saved("tabs") and "Form" not in a.saved("history"), a.saved("tabs")
+
+def test_peek_becomes_a_tab_without_reloading():
+    a = Artery(BASE + "/toform"); wait(lambda: said("toform shown"), "the page"); painted()
+    shift_click(a, 300, 400); wait(lambda: said("form shown"), "the peek"); painted(); seen.clear()
+    a.key("enter"); time.sleep(0.6); a.quit(); assert "/forms" not in paths(), "the page was loaded again"
+    assert a.saved("tabs").startswith("front\t1") and "/forms" in a.saved("tabs"), a.saved("tabs")
+
+def test_peek_leaves_enter_to_forms_and_keeps_links_inside():
+    a = Artery(BASE + "/toform"); wait(lambda: said("toform shown"), "the page"); painted()
+    shift_click(a, 300, 400); wait(lambda: said("form shown"), "the peek"); painted()
+    a.click(400, 170); a.type("hi"); a.key("enter"); wait(lambda: "/sent?q=hi" in paths(), "the form to be sent")
+    a.key("alt+left"); painted(); a.click(400, 300); wait(lambda: said("two shown"), "a new-window link to open in the peek")
+    a.click(20, 400); time.sleep(0.4); a.quit(); assert "/two" not in a.saved("tabs"), a.saved("tabs")
 
 def test_runner_starts_with_space_and_keeps_the_best():
     a = Artery(); a.key("space"); wait(lambda: a.saved("best-run").strip().isdigit(), "a run to end", 12)
