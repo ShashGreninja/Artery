@@ -1,26 +1,76 @@
+<div align="center">
+
+<img src="share/artery.svg" width="96" alt="">
+
 # Artery
 
-A small, fast, keyboard-first web browser for Linux, written in [Blood](https://github.com/anomalyco/blood).
+**A tiny, fast, keyboard-first web browser for Linux, written in [Blood](https://github.com/anomalyco/blood).**
 
-Artery itself is the window, tabs, address bar, themes, blocking, history and
-downloads: about 1 MB in all, with no C and no JavaScript of its own. Pages are
-drawn by WebKitGTK, the system's copy of the engine behind Safari. That is why YouTube and
-modern sites work, and also why a page's own scripts run at WebKit's speed, not Artery's.
+[Install](#install) · [What it does](#what-it-does) · [Shortcuts](#shortcuts) · [Benchmarks](BENCHMARKS.md) · [Known limits](#known-limits)
 
-![Link labels on a Wikipedia page](share/media/labels.png)
+<a href="https://cdn.jsdelivr.net/gh/ShashGreninja/Artery@c7abb7d0d125258df98fca7927c794a16509ea24/share/media/artery.mp4"><img src="share/media/preview.webp" width="800" alt="Artery in 24 seconds: click to watch with sound"></a>
 
-[Watch the 24-second video](share/media/hype.mp4) (sound on). The browser footage is real, with page loading
-waits cut out, and a small bot plays the game. The Wikipedia pages in it are CC BY-SA 4.0.
+**[▶ Watch it with sound](https://cdn.jsdelivr.net/gh/ShashGreninja/Artery@c7abb7d0d125258df98fca7927c794a16509ea24/share/media/artery.mp4)** (24 seconds)
 
-See [BENCHMARKS.md](BENCHMARKS.md) for how it compares with Chrome, Firefox and Servo,
-including where it loses.
+</div>
 
-## Build and install
+## Why Artery
+
+| | Artery | Chrome | Firefox | Servo |
+| --- | ---: | ---: | ---: | ---: |
+| **Opens in** | 119 ms | 427 ms | 775 ms | **87 ms** |
+| **Page to page** | **18 ms** | 24 ms | 34 ms | 52 ms |
+| **Memory, empty window** | **43 MB** | 314 MB | 782 MB | 103 MB |
+| **Memory, five tabs** | **346 MB** | 397 MB | 804 MB | – |
+| **Size on disk** | **1.2 MB** | 462 MB | 351 MB | 131 MB |
+
+Measured on one laptop. Artery does not win everything: the first page you open in a session is slower than in Chrome.
+[BENCHMARKS.md](BENCHMARKS.md) has the method, the rest of the numbers and the losses.
+
+Artery itself is the window, tabs, address bar, themes, blocking, history and downloads, with no C and no JavaScript of its own.
+Pages are drawn by WebKitGTK, your system's copy of the engine behind Safari, so YouTube and modern sites work. That engine is
+another 123 MB, shared with other apps.
+
+## What it does
+
+### Press anything by typing its name
+
+<img src="share/media/names.png" width="800" alt="Typing done highlights the Done button on a form">
+
+**Ctrl+Space**, type `done`, **Enter**. The button called Done is pressed. If several match, the arrow keys move between them.
+It finds links, tick boxes, text boxes, lists and icon buttons too, so you can fill in a whole form without the mouse.
+If a button changes just before you press Enter, it is left alone.
+
+### And the rest
+
+<table>
+<tr>
+<td width="50%"><img src="share/media/labels.png" alt="Letters on every link of a Wikipedia page"><br><b>Link labels</b> · Ctrl+J<br>Every link gets a letter or two. Type them to click it.</td>
+<td width="50%"><img src="share/media/peek.png" alt="A page floating over another page"><br><b>Peek</b> · Shift+click<br>Look at a link over the current page. Escape closes it, Enter keeps it as a tab.</td>
+</tr>
+<tr>
+<td><img src="share/media/reader.png" alt="An article in the reader"><br><b>Reader</b> · Ctrl+E<br>Just the article, in your theme. Written entirely in Blood.</td>
+<td><img src="share/media/shortcut.png" alt="Typing /w artery offers a Wikipedia search"><br><b>Search any site</b> · <code>/yt</code> <code>/w</code> <code>/gh</code><br>And answers as you type: <code>18*24</code>, <code>5 km in miles</code>, <code>time in tokyo</code>. Worked out on your computer.</td>
+</tr>
+<tr>
+<td><img src="share/media/runner.png" alt="A blood cell jumping over a clot"><br><b>The runner</b> · Space on the start page<br>A little blood cell for when you are offline. Space jumps, Down ducks.</td>
+<td valign="top"><br><b>InCap (In Capillary)</b> · Ctrl+Shift+N<br>A private window that forgets history, cookies and logins when it closes.<br><br><b>Blocking</b><br>About 120 ad and tracking hosts are blocked from the start. YouTube is left alone so that it keeps working.<br><br><b>Permissions</b><br>Sites must ask before they use your camera, microphone, location and more.</td>
+</tr>
+</table>
+
+### Five colours of blood
+
+<img src="share/media/themes.png" width="800" alt="The start page in Arterial, Venous, Plasma, Clot and InCap">
+
+Arterial, Venous, Plasma and Clot, plus blue for InCap windows. Pick one with Ctrl+K; sites that support dark mode follow it.
+
+## Install
 
 On Fedora, install the libraries, then [Blood](https://github.com/anomalyco/blood) 0.0.28 and Clang 16 or later:
 
 ```sh
 sudo dnf install webkitgtk6.0-devel gtk4-devel clang lld
+git clone https://github.com/ShashGreninja/Artery && cd Artery
 ./build.sh
 ./install.sh            # for your user only; "./install.sh remove" undoes it
 ```
@@ -33,33 +83,12 @@ artery [--incap] [--profile DIR] [ADDRESS...]
 
 `--profile` keeps everything, downloads included, in one folder of your choice.
 
-## Using it
+## Shortcuts
 
-Type in the address bar to search or go somewhere. **Ctrl+K** opens the palette, which lists
-every command, theme, open tab and bookmark.
+**Ctrl+K** lists every command, theme, open tab and bookmark. **Ctrl+/** shows this list inside Artery.
 
-**Shortcuts for sites** start with a slash: `/yt cats` searches YouTube and `/w blood` Wikipedia. There are also
-`/gh`, `/maps`, `/r`, `/so`, `/mdn`, `/hn`, `/imdb`, `/g` and `/ddg`; type `/` to see them.
-
-**Quick answers** appear as you type: `18*24`, `15% of 80`, `5 km in miles`, `time in tokyo`. Enter copies
-the answer. They are worked out on your computer; nothing is sent anywhere.
-
-**Peek:** Shift+click a link to look at it over the current page. Escape closes it, and Enter keeps it as a tab.
-
-**Press by name:** Ctrl+Space, then type what a button says. "done" highlights the button called Done, and Enter
-presses it. If several match, the arrow keys move between them by position and Tab goes through them in order.
-It finds links, tick boxes, text boxes and lists too, and icon buttons by the name they give screen readers. So a whole
-form can be filled in without the mouse. Before you type, the form's own button is already highlighted, but never one
-called something like Delete or Pay. If a button changes just before you press Enter, it is not pressed.
-
-**Every shortcut** is on one card: Ctrl+/.
-
-**Link labels:** Ctrl+J puts letters on everything you can click in the page. Type them to click it.
-Ctrl+Shift+J opens the link in a background tab instead.
-
-**Reader:** Ctrl+E shows just the article, in your theme. Zoom and "Reader: wider lines" in the palette are remembered.
-
-**The runner:** press Space in the empty search box, or on a page that could not load. Space jumps, Down ducks.
+<details>
+<summary><b>All shortcuts</b></summary>
 
 | Keys | |
 | --- | --- |
@@ -87,34 +116,52 @@ Ctrl+Shift+J opens the link in a background tab instead.
 | Ctrl+Shift+N | InCap (private) window |
 | Ctrl+Q | Quit |
 
-**Lists:** Ctrl+H opens your history by day, Ctrl+Shift+O your bookmarks and Ctrl+Shift+Y your downloads. Type to
-search, Enter opens, and Del takes a line out. Pages opened before dates were kept appear under "Earlier".
+</details>
 
-**Clearing:** Ctrl+Shift+Del clears the last hour, today, or all history and cache. Cookies and logins are a separate
-choice, and Artery always asks once more before clearing.
+## More detail
 
-**InCap (In Capillary):** Ctrl+Shift+N opens a blue window that forgets its history, cookies, logins and site data
-when it closes. Downloads and bookmarks stay. It hides your browsing from this computer, not from websites, your
-employer or your internet provider.
+<details>
+<summary><b>Pressing by name</b></summary>
 
-**Permissions:** a site must ask before it uses your camera, microphone, screen, location, clipboard, mouse pointer or
-notifications. Allow and Block are remembered for that site, "Not now" only until the page is opened again. Screens are
-asked about every time. With the keyboard, the answers are at the top of Ctrl+K. "Site permissions" there
-lists every answer and changes it.
+- Before you type, the form's own button is already highlighted, but never one called something like Delete or Pay.
+- Tab goes through the matches in order. A match further down the page is scrolled to.
+- Icon buttons are found by the name they give screen readers.
 
-**Themes:** Arterial (deep red), Venous (dark plum), Plasma (warm light) and Clot (near black).
-Sites that support dark mode follow the theme.
+</details>
 
-**Blocking** covers about 120 common ad and tracking hosts when other sites load them. YouTube is left alone so
-that playback stays reliable, which means its ads stay too.
+<details>
+<summary><b>Site shortcuts and settings</b></summary>
 
-**Tabs** restored from last time load when you first look at them. A tab unused for 20 minutes
-is put to sleep to free its memory, unless it is playing something; it reloads when you return.
+Type `/` to see the shortcuts: `/yt`, `/w`, `/gh`, `/maps`, `/r`, `/so`, `/mdn`, `/hn`, `/imdb`, `/g` and `/ddg`.
 
 Settings live in `~/.local/share/artery/settings`, one per line, a tab between name and value:
 `theme`, `search` (Google or DuckDuckGo), `sleep` (minutes, 0 for never), `allow` (a site
 where blocking is off), `reader-width`, `reader-size`, `site` (what a site may use) and `shortcut`. A shortcut is a word, a space and an address, with `%s`
 where the words go: `shortcut<tab>nix https://search.nixos.org/packages?query=%s`.
+
+</details>
+
+<details>
+<summary><b>History, privacy and permissions</b></summary>
+
+- **Lists:** Ctrl+H opens your history by day, Ctrl+Shift+O your bookmarks and Ctrl+Shift+Y your downloads. Type to search, Enter opens, and Del
+  takes a line out. Pages opened before dates were kept appear under "Earlier".
+- **Clearing:** Ctrl+Shift+Del clears the last hour, today, or all history and cache. Cookies and logins are a separate choice, and Artery always
+  asks once more first.
+- **InCap** keeps downloads and bookmarks. It hides your browsing from this computer, not from websites, your employer or your internet provider.
+- **Permissions:** Allow and Block are remembered for that site, "Not now" only until the page is opened again. Screens are asked about every time.
+  With the keyboard, the answers are at the top of Ctrl+K. "Site permissions" there lists every answer and changes it.
+- **Blocking** covers hosts that other sites load. Because YouTube is left alone, its ads stay too.
+
+</details>
+
+<details>
+<summary><b>Tabs</b></summary>
+
+Tabs restored from last time load when you first look at them. A tab unused for 20 minutes is put to sleep to free its memory, unless it is playing
+something; it reloads when you return.
+
+</details>
 
 ## Known limits
 
@@ -136,7 +183,8 @@ where the words go: `shortcut<tab>nix https://search.nixos.org/packages?query=%s
   WEBKIT_FORCE_VBLANK_TIMER=1 artery
   ```
 
-## How it is put together
+<details>
+<summary><b>How it is put together</b></summary>
 
 | File | |
 | --- | --- |
@@ -156,6 +204,8 @@ where the words go: `shortcut<tab>nix https://search.nixos.org/packages?query=%s
 Callbacks only post events. The main loop takes them one at a time and hands each to the browser,
 so state changes in one place. The one exception is the game, whose keys and drawing act at once.
 
+</details>
+
 ## Tests
 
 ```sh
@@ -164,6 +214,9 @@ python3 tools/testbed.py serve &    # a private display, so nothing appears on y
 python3 tools/ui_test.py       # drives the real browser against a local web server
 ```
 
-## Licence
+## Credits
+
+The footage of Artery in the video is real, with page loading waits cut out. The donor form was made for it, and a small bot plays the game.
+The Wikipedia pages in the video and pictures are "Artery" and "Heart", CC BY-SA 4.0.
 
 [MIT](LICENSE)
