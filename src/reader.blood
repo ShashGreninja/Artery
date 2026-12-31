@@ -1,0 +1,417 @@
+/// Finds the article in a page's HTML and rebuilds it plainly.
+///
+/// Pages are untrusted. Nothing is copied through as it came: text and a few attributes are
+/// escaped and put inside tags from a short list. The result is also shown with scripting off.
+namespace artery.reader
+
+/// A page needs this many characters of running text to count as an article.
+priv const ENOUGH: u64 = 500
+/// Deeper nesting than this is ignored, so a hostile page cannot exhaust the stack.
+priv const DEEPEST: u64 = 200
+priv const WORDS_A_MINUTE: u64 = 230
+
+priv const VOID: str = " area base br col embed hr img input link meta source track wbr "
+/// Their contents are not HTML.
+priv const RAW: str = " script style textarea title noscript template iframe svg math "
+/// Never part of an article.
+priv const SKIPPED: str = " nav footer aside form button select input textarea dialog menu object video audio canvas "
+priv const KEPT: str = " p h1 h2 h3 h4 h5 h6 ul ol li blockquote pre code em strong i b sub sup br hr figure figcaption table thead tbody tr td th caption dl dt dd kbd samp mark del ins q cite small time abbr "
+/// Opening one of these ends an open paragraph.
+priv const BLOCKS: str = " p h1 h2 h3 h4 h5 h6 ul ol dl blockquote pre figure table div section article main aside header footer nav form hr "
+/// Words in a class or id that mark furniture around an article.
+priv const FURNITURE: str = " comment comments sidebar promo share sharing social related recommended recommendations newsletter subscribe signup advert advertisement ad ads sponsored cookie cookies consent nav navbar navigation navbox breadcrumb breadcrumbs pagination popup modal toc editsection reflist references reference catlinks noprint hatnote infobox metadata byline author-bio skip hidden "
+priv const HOLDS_CONTENT: str = " content main article page wrapper container body story post entry "
+
+priv struct Node {
+    tag: str
+    parent: u64
+    /// One past the last node inside this one.
+    end: u64
+    /// For text, where it is in the page; for tags, where their attributes are.
+    from: u64
+    to: u64
+    /// Characters of running text inside.
+    weight: u64
+    dropped: bool
+}
+
+pub struct Article { pub title: str, pub byline: str, pub site: str, pub minutes: u64, pub body: str }
+
+priv fn listed(list: str, word: str) -> bool { list.contains(" $word ") }
+
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == 12 }
+priv fn is_name(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' }
+
+/// The article in `html`, or nothing when there does not seem to be one.
+pub fn read(html: str, url: str) -> Option<Article> {
+    // Some sites name their outermost box after its sidebar. Then only tags decide.
+    for strict in [true, false] {
+        let nodes = parse(html, strict)
+        let total = weigh(mut nodes, html)
+        if total < ENOUGH { continue }
+        let root = heaviest(nodes, total)
+        let title = title_of(html, nodes)
+        let body = ""
+        write(mut body, html, nodes, root, title)
+        return .Some(Article {
+            title, byline: meta(html, nodes, "author"), site: artery.address.site(url)
+            minutes: std.num.max(count_words(html, nodes, root) / WORDS_A_MINUTE, 1), body
+        })
+    }
+    .None
+}
+
+// ---------------------------------------------------------------- parsing
+
+priv fn parse(html: str, strict: bool) -> Vec<Node> {
+    let nodes: Vec<Node> = [Node { tag: "html", parent: 0, end: 0, from: 0, to: 0, weight: 0, dropped: false }]
+    let open: Vec<u64> = [0]
+    let n = html.len()
+    let i: u64 = 0
+    while i < n {
+        if html.byte(i) != '<' {
+            let from = i
+            while i < n && html.byte(i) != '<' { i += 1 }
+            add(mut nodes, open, "", from, i, false)
+            continue
+        }
+        if i + 1 >= n { break }
+        let next = html.byte(i + 1)
+        if next == '!' || next == '?' {
+            i = if html[i..n].starts_with("<!--") { after(html, i + 4, "-->") } else { after(html, i, ">") }
+            continue
+        }
+        if next == '/' {
+            let from = i + 2
+            i = from
+            while i < n && is_name(html.byte(i)) { i += 1 }
+            close(mut nodes, mut open, std.text.ascii_lower_str(html[from..i].clone()))
+            i = after(html, i, ">")
+            continue
+        }
+        if !is_name(next) { add(mut nodes, open, "", i, i + 1, false); i += 1; continue }
+        let from = i + 1
+        i = from
+        while i < n && is_name(html.byte(i)) { i += 1 }
+        let tag = std.text.ascii_lower_str(html[from..i].clone())
+        let attributes = i
+        i = tag_end(html, i)
+        let closed = i
+        if i < n { i += 1 }
+        end_implied(mut nodes, mut open, tag)
+        let dropped = listed(SKIPPED, tag) || listed(RAW, tag) || is_furniture(html, attributes, closed, tag, strict)
+        if listed(RAW, tag) {
+            add(mut nodes, open, tag, attributes, closed, true)
+            // The title's text is wanted later; it runs from the tag's end to here.
+            i = after_close(html, i, tag)
+            continue
+        }
+        let at = nodes.len()
+        add(mut nodes, open, tag, attributes, closed, dropped)
+        if !listed(VOID, tag) && open.len() < DEEPEST { open.push(at) }
+    }
+    let end = nodes.len()
+    for at in open { nodes[at].end = end }
+    nodes
+}
+
+priv fn add(mut nodes: Vec<Node>, open: Vec<u64>, tag: str, from: u64, to: u64, dropped: bool) {
+    let parent = open[open.len() - 1]
+    let end = nodes.len() + 1
+    let lost = dropped || nodes[parent].dropped
+    nodes.push(Node { tag: tag.clone(), parent, end, from, to, weight: 0, dropped: lost })
+}
+
+/// The position just past the next `mark` from `at`, or the end.
+priv fn after(html: str, at: u64, mark: str) -> u64 {
+    let i = at
+    let first = mark.byte(0)
+    while i + mark.len() <= html.len() {
+        if html.byte(i) == first && html[i..html.len()].starts_with(mark) { return i + mark.len() }
+        i += 1
+    }
+    html.len()
+}
+
+/// The `>` that ends a tag, skipping any inside quotes.
+priv fn tag_end(html: str, at: u64) -> u64 {
+    let i = at
+    let quote: u8 = 0
+    while i < html.len() {
+        let ch = html.byte(i)
+        if quote != 0 { if ch == quote { quote = 0 } } else if ch == '"' || ch == '\'' { quote = ch } else if ch == '>' { return i }
+        i += 1
+    }
+    i
+}
+
+/// Past the closing tag of an element whose contents are not HTML.
+priv fn after_close(html: str, at: u64, tag: str) -> u64 {
+    let i = at
+    while i + 2 + tag.len() <= html.len() {
+        if html.byte(i) == '<' && html.byte(i + 1) == '/' && same_name(html, i + 2, tag) { return after(html, i, ">") }
+        i += 1
+    }
+    html.len()
+}
+
+priv fn same_name(html: str, at: u64, tag: str) -> bool {
+    for k in 0..tag.len() {
+        let ch = html.byte(at + k)
+        if (if ch >= 'A' && ch <= 'Z' { ch + 32 } else { ch }) != tag.byte(k) { return false }
+    }
+    true
+}
+
+priv fn close(mut nodes: Vec<Node>, mut open: Vec<u64>, tag: str) {
+    let k = open.len()
+    while k > 1 {
+        k -= 1
+        if nodes[open[k]].tag == tag { close_from(mut nodes, mut open, k); return }
+        // A stray closing tag must not end the list or table around it.
+        if listed(" table ul ol article main body ", nodes[open[k]].tag) && !listed(" table ul ol article main body div section html ", tag) { return }
+    }
+}
+
+priv fn close_from(mut nodes: Vec<Node>, mut open: Vec<u64>, keep: u64) {
+    let end = nodes.len()
+    while open.len() > keep {
+        let at = open.pop() catch { std.NotFound { .. } => return }
+        nodes[at].end = end
+    }
+}
+
+/// HTML lets authors leave out many closing tags.
+priv fn end_implied(mut nodes: Vec<Node>, mut open: Vec<u64>, tag: str) {
+    let k = open.len()
+    let peers = if tag == "li" { " li " } else if tag == "tr" { " tr td th " } else if tag == "td" || tag == "th" { " td th " } else if tag == "dt" || tag == "dd" { " dt dd " } else if listed(BLOCKS, tag) { " p " } else { return }
+    let cut = k
+    while k > 1 {
+        k -= 1
+        let here = nodes[open[k]].tag.clone()
+        if listed(peers, here) { cut = k; if tag != "tr" { break } } else if listed(" ul ol dl table div section article main body blockquote ", here) { break }
+    }
+    if cut < open.len() { close_from(mut nodes, mut open, cut) }
+}
+
+priv fn is_furniture(html: str, from: u64, to: u64, tag: str, strict: bool) -> bool {
+    if tag == "html" || tag == "body" || tag == "main" || tag == "article" { return false }
+    let attributes = html[from..to].clone()
+    if attributes.contains("aria-hidden=\"true\"") || attributes.contains("role=\"navigation\"") || attributes.contains("role=\"complementary\"") || attributes.contains("display:none") { return true }
+    if !strict { return false }
+    let names = std.text.ascii_lower_str(attribute(attributes, "class"))
+    names.push(" ")
+    names.push(std.text.ascii_lower_str(attribute(attributes, "id")))
+    let furniture = false
+    let word = ""
+    names.push(" ")
+    let b: [u8] = names
+    for ch in b {
+        if ch <= 127 { if is_name(ch) && ch != '-' { word.push_ascii(ch); continue } }
+        if word.is_empty() { continue }
+        if listed(HOLDS_CONTENT, word) { return false }
+        if listed(FURNITURE, word) { furniture = true }
+        word = ""
+    }
+    furniture
+}
+
+/// The value of an attribute as written, or an empty text.
+pub fn attribute(attributes: str, name: str) -> str {
+    let i: u64 = 0
+    let n = attributes.len()
+    while i < n {
+        while i < n && (is_space(attributes.byte(i)) || attributes.byte(i) == '/') { i += 1 }
+        let from = i
+        while i < n && !is_space(attributes.byte(i)) && attributes.byte(i) != '=' && attributes.byte(i) != '/' { i += 1 }
+        let found = std.text.ascii_lower_str(attributes[from..i].clone()) == name
+        while i < n && is_space(attributes.byte(i)) { i += 1 }
+        if i >= n || attributes.byte(i) != '=' { if found || i == from { if i == from { i += 1 } else { return "" } }; continue }
+        i += 1
+        while i < n && is_space(attributes.byte(i)) { i += 1 }
+        if i >= n { return "" }
+        let quote = attributes.byte(i)
+        let start = i
+        if quote == '"' || quote == '\'' {
+            i += 1
+            start = i
+            while i < n && attributes.byte(i) != quote { i += 1 }
+        } else { while i < n && !is_space(attributes.byte(i)) { i += 1 } }
+        if found { return attributes[start..i].clone() }
+        if i < n { i += 1 }
+    }
+    ""
+}
+
+// ---------------------------------------------------------------- choosing
+
+/// Counts running text everywhere and returns the total. Links do not count, so menus weigh nothing.
+priv fn weigh(mut nodes: Vec<Node>, html: str) -> u64 {
+    let i = nodes.len()
+    while i > 1 {
+        i -= 1
+        if nodes[i].dropped { continue }
+        if nodes[i].tag.is_empty() {
+            let size = html[nodes[i].from..nodes[i].to].trim().len()
+            let flowing = false
+            let up = nodes[i].parent
+            for _ in 0..6u64 {
+                let tag = nodes[up].tag.clone()
+                if tag == "a" { size = 0 }
+                if tag == "p" || tag == "pre" || tag == "blockquote" { flowing = true }
+                up = nodes[up].parent
+            }
+            if flowing || size >= 80 { nodes[i].weight = size }
+        }
+        let weight = nodes[i].weight
+        let parent = nodes[i].parent
+        nodes[parent].weight += weight
+    }
+    nodes[0].weight
+}
+
+/// The smallest element that still holds most of the text.
+priv fn heaviest(nodes: Vec<Node>, total: u64) -> u64 {
+    let at: u64 = 0
+    while true {
+        let found = at
+        let i = at + 1
+        while i < nodes[at].end {
+            if nodes[i].weight * 10 >= total * 7 && !listed(" p pre blockquote li  ", nodes[i].tag) && !nodes[i].tag.is_empty() { found = i; break }
+            i = nodes[i].end
+        }
+        if found == at { return at }
+        at = found
+    }
+    at
+}
+
+priv fn count_words(html: str, nodes: Vec<Node>, root: u64) -> u64 {
+    let words: u64 = 0
+    for i in root..nodes[root].end {
+        if nodes[i].dropped || !nodes[i].tag.is_empty() { continue }
+        let inside = false
+        for at in nodes[i].from..nodes[i].to {
+            let space = is_space(html.byte(at))
+            if !space && !inside { words += 1 }
+            inside = !space
+        }
+    }
+    words
+}
+
+priv fn meta(html: str, nodes: Vec<Node>, name: str) -> str {
+    for node in nodes {
+        if node.tag != "meta" { continue }
+        let attributes = html[node.from..node.to].clone()
+        if attribute(attributes, "name") == name || attribute(attributes, "property") == name {
+            let value = attribute(attributes, "content")
+            // Some sites give a profile's address instead of a name.
+            if !value.contains("://") { return quote(value.trim()) }
+        }
+    }
+    ""
+}
+
+/// The page's own headline, already escaped.
+priv fn title_of(html: str, nodes: Vec<Node>) -> str {
+    for i in 0..nodes.len() {
+        if nodes[i].tag != "h1" || nodes[i].dropped { continue }
+        let text = plain(html, nodes, i)
+        if !text.is_empty() { return text }
+    }
+    let shared = meta(html, nodes, "og:title")
+    if !shared.is_empty() { return shared }
+    for node in nodes {
+        if node.tag == "title" { let end = after(html, node.to, "</"); if end >= node.to + 3 { return quote(html[node.to + 1..end - 2].trim()) } }
+    }
+    ""
+}
+
+/// All the text inside a node on one line, escaped.
+priv fn plain(html: str, nodes: Vec<Node>, root: u64) -> str {
+    let out = ""
+    for i in root..nodes[root].end { if nodes[i].tag.is_empty() && !nodes[i].dropped { out.push(html[nodes[i].from..nodes[i].to].clone()) } }
+    let words = [w.clone() for w in out.replace("\n", " ").replace("\t", " ").split(" ") if !w.is_empty()]
+    let line = ""
+    for w in words { if !line.is_empty() { line.push(" ") }; line.push(w) }
+    quote(line)
+}
+
+// ---------------------------------------------------------------- writing
+
+/// Text or an attribute made safe for HTML. Entities the page already used stay as they are.
+priv fn quote(text: str) -> str { text.replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;") }
+
+priv fn write(mut out: str, html: str, nodes: Vec<Node>, at: u64, title: str) {
+    let node = nodes[at]
+    if node.dropped { return }
+    if node.tag.is_empty() { out.push(quote(html[node.from..node.to].clone())); return }
+    let attributes = html[node.from..node.to].clone()
+    if node.tag == "img" { write_image(mut out, attributes); return }
+    // The headline is shown above the article already.
+    if node.tag == "h1" && plain(html, nodes, at) == title { return }
+    if node.tag == "br" || node.tag == "hr" { out.push("<${node.tag}>"); return }
+    let tag = if node.tag == "h1" { "h2" } else { node.tag.clone() }
+    let link = if tag == "a" { safe_link(attribute(attributes, "href")) } else { "" }
+    let kept = listed(KEPT, tag)
+    // An element with nothing in it would only leave a gap.
+    if kept && node.end == at + 1 && tag != "td" && tag != "th" { return }
+    if kept { out.push("<$tag>") } else if !link.is_empty() { out.push("<a href=\"$link\">") } else if listed(BLOCKS, tag) { out.push("<div>") }
+    let i = at + 1
+    while i < node.end { write(mut out, html, nodes, i, title); i = nodes[i].end }
+    if kept { out.push("</$tag>") } else if !link.is_empty() { out.push("</a>") } else if listed(BLOCKS, tag) { out.push("</div>") }
+}
+
+priv fn write_image(mut out: str, attributes: str) {
+    let source = attribute(attributes, "src")
+    if source.is_empty() || source.starts_with("data:") {
+        let late = attribute(attributes, "data-src")
+        if !late.is_empty() { source = late }
+    }
+    // One-pixel images are there to count readers.
+    for side in ["width", "height"] { let size = attribute(attributes, side); if size == "0" || size == "1" || size == "2" { return } }
+    let link = safe_link(source)
+    if !link.is_empty() { out.push("<img loading=lazy src=\"$link\" alt=\"${quote(attribute(attributes, "alt"))}\">") }
+}
+
+/// An address fit for the reader: on the web, or relative to the page. Anything else, or
+/// anything that might be hiding a scheme behind an entity, becomes empty.
+pub fn safe_link(raw: str) -> str {
+    let link = raw.trim().clone()
+    let start = std.text.ascii_lower_str(link)
+    if link.is_empty() || link.starts_with("#") { return "" }
+    let web = start.starts_with("https://") || start.starts_with("http://") || link.starts_with("/")
+    if !web {
+        for bad in [":", "&#", "&colon", "&tab", "&newline", "&lpar"] { if start.contains(bad) { return "" } }
+        let b: [u8] = link
+        for ch in b { if ch < 33 { return "" } }
+    }
+    quote(link)
+}
+
+/// The whole reader page. Its policy lets nothing run, whatever the article holds.
+pub fn page(a: Article, url: str, t: artery.theme.Theme, width: u64) -> str {
+    let s = "<!doctype html><meta charset=utf-8><meta http-equiv=Content-Security-Policy content=\"default-src 'none'; img-src http: https:; style-src 'unsafe-inline'\">"
+    s.push("<base href=\"${artery.pages.escape(url)}\"><title>${a.title}</title><style>${style(t, width)}</style><main><header><p class=site>${artery.pages.escape(a.site)}</p><h1>${a.title}</h1><p class=facts>")
+    if !a.byline.is_empty() { s.push("${a.byline} · ") }
+    s.push("${a.minutes} min read</p></header>")
+    s.push(a.body)
+    s.push("</main>")
+    s
+}
+
+/// `width` is about how many letters fit on a line.
+priv fn style(t: artery.theme.Theme, width: u64) -> str {
+    let s = "html{background:${t.ground};color:${t.text};font:19px/1.68 Charter,'Bitstream Charter','Source Serif 4','Noto Serif',Georgia,serif;color-scheme:${if t.dark { "dark" } else { "light" }}}"
+    s.push("body{margin:0}main{max-width:${width}ch;margin:0 auto;padding:4.2em 1.4em 7em}")
+    s.push("header{margin-bottom:2.4em}h1{font-size:2.05em;line-height:1.2;font-weight:600;margin:.35em 0 .5em;text-wrap:balance}h2,h3,h4,h5,h6{line-height:1.3;margin:2em 0 .6em}h2{font-size:1.42em}h3{font-size:1.18em}h4,h5,h6{font-size:1em}")
+    s.push(".site,.facts{font:.76em/1.5 system-ui,sans-serif;color:${t.quiet};margin:0}.site::before{content:'';display:block;width:46px;height:2px;background:${t.pulse};margin-bottom:1.5em}")
+    s.push("p{margin:0 0 1.15em}a{color:inherit;text-decoration-color:${t.pulse};text-decoration-thickness:1px;text-underline-offset:.18em}a:hover{text-decoration-thickness:2px}")
+    s.push("img{max-width:100%;height:auto;border-radius:6px}figure{margin:2em 0}figcaption,caption{font:.76em/1.5 system-ui,sans-serif;color:${t.quiet};margin-top:.6em;text-align:left}")
+    s.push("blockquote{margin:1.6em 0;padding-left:1.2em;border-left:2px solid ${t.pulse};color:${t.quiet}}li{margin:.35em 0}ul,ol{padding-left:1.4em}")
+    s.push("pre,code,kbd,samp{font-family:ui-monospace,monospace;font-size:.86em}code{background:${t.field};padding:.1em .35em;border-radius:4px}pre{background:${t.field};padding:1em 1.2em;border-radius:8px;overflow-x:auto;line-height:1.5}pre code{background:none;padding:0;font-size:1em}")
+    s.push("table{border-collapse:collapse;font:.8em/1.5 system-ui,sans-serif;display:block;overflow-x:auto;margin:1.6em 0}td,th{border-bottom:1px solid ${t.line};padding:.45em .8em .45em 0;text-align:left;vertical-align:top}hr{border:0;height:1px;background:${t.line};margin:2.4em 0}")
+    s.push("::selection{background:${t.pulse};color:${t.on_pulse}}")
+    s
+}

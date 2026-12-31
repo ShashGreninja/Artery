@@ -48,6 +48,7 @@ class Pages(http.server.BaseHTTPRequestHandler):
 SAY = "<script>const say=x=>fetch('/say?'+encodeURIComponent(x));</script>"
 PAGES = {
     "/one": f"<title>Page one</title>{SAY}<body style='margin:0'><a href='/two' style='display:block;height:300px;font-size:60px'>two</a><script>addEventListener('pageshow',()=>say('one shown'))</script>",
+    "/article": f"<title>Site</title>{SAY}<nav>menu</nav><h1>Story</h1><div class=story><p>{'Blood carries oxygen around the body. ' * 30}</p><img src=/shown.png><p><a href=/two style='display:block'>{'next page ' * 60}</a></p></div><script>say('article ran')</script><script>document.write('<p>'+'late '.repeat(200))</script>",
     "/two": f"<title>Page two</title>{SAY}<script>addEventListener('pageshow',()=>say('two shown'))</script>",
     "/opener": f"<title>Opener</title>{SAY}<body style='margin:0'><button style='width:100%;height:300px' onclick=\"window.open('/popup')\">open</button><script>onmessage=e=>say('from popup: '+e.data)</script>",
     "/popup": "<title>Popup</title><script>opener.postMessage('hello','*');setTimeout(close,300)</script>",
@@ -279,6 +280,18 @@ def test_peek_leaves_enter_to_forms_and_keeps_links_inside():
     a.click(400, 170); a.type("hi"); a.key("enter"); wait(lambda: "/sent?q=hi" in paths(), "the form to be sent")
     a.key("alt+left"); painted(); a.click(400, 300); wait(lambda: said("two shown"), "a new-window link to open in the peek")
     a.click(20, 400); time.sleep(0.4); a.quit(); assert "/two" not in a.saved("tabs"), a.saved("tabs")
+
+def test_reader_shows_the_article_without_scripts_and_leaves_again():
+    a = Artery(BASE + "/article"); wait(lambda: said("article ran"), "the page"); painted(); seen.clear()
+    a.key("ctrl+e"); wait(lambda: "/shown.png" in paths(), "the reader's own copy of the picture"); painted()
+    assert not said("article ran"), "a script ran in the reader"
+    a.key("ctrl+k"); a.type("plasma"); a.key("enter"); painted(); a.key("ctrl+plus"); assert "/article" not in paths()
+    a.key("ctrl+e"); wait(lambda: said("article ran"), "the page to come back"); a.quit()
+    assert "reader-size\t110" in a.saved("settings") and a.saved("history").count("/article") == 1, a.saved("settings")
+
+def test_reader_leaves_other_pages_alone():
+    a = Artery(BASE + "/two"); wait(lambda: said("two shown"), "the page"); painted(); seen.clear()
+    a.key("ctrl+e"); painted(); assert not paths(), paths(); a.quit()
 
 def test_runner_starts_with_space_and_keeps_the_best():
     a = Artery(); a.key("space"); wait(lambda: a.saved("best-run").strip().isdigit(), "a run to end", 12)

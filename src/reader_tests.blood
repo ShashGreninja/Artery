@@ -1,0 +1,62 @@
+namespace artery.reader
+
+priv const TEXT: str = "Blood is a body fluid that carries oxygen, nutrients and warmth around the body, and takes waste away again. "
+
+priv fn long(times: u64) -> str { let s = ""; for _ in 0..times { s.push(TEXT) }; s }
+
+priv fn body_of(html: str) -> str { match read(html, "https://site.test/a") { .Some(a) => a.body.clone(), .None => "none" } }
+
+test "the article is found and the furniture around it is left out" {
+    let html = "<html><head><title>Site</title><meta name=author content='A. Writer'></head><body><nav><p>${long(9)}</p></nav><div id=wrap><h1>On <i>blood</i></h1><div class='story'><p>${long(3)}<p>Second. ${long(3)}<div class='share-bar'>SHARE</div><script>if (a < b) { evil() }</script><h2>More</h2><p>${long(2)}</p></div><div class=comments><p>${long(9)}COMMENT</p></div></div><footer>FOOT</footer></body>"
+    let a = match read(html, "https://www.site.test/a") { .Some(a) => a.clone(), .None => { assert false; return } }
+    assert a.title == "On blood" && a.byline == "A. Writer" && a.site == "site.test"
+    assert a.body.contains("<h2>More</h2>") && a.body.contains("Second. ")
+    for gone in ["SHARE", "evil", "COMMENT", "FOOT", "<h1>"] { assert !a.body.contains(gone) }
+    // An unclosed paragraph ends where the next begins.
+    assert a.body.contains("</p><p>Second.")
+}
+
+test "a page without running text is not an article" {
+    assert body_of("<body><ul><li><a href=/a>One</a><li><a href=/b>Two</a></ul><p>Short.</p></body>") == "none"
+    assert body_of("") == "none"
+    assert body_of("<div id=root></div><script>${long(20)}</script>") == "none"
+}
+
+test "a page whose outer box is named after its sidebar still works" {
+    assert body_of("<body><div class='has sidebar'><p>${long(8)}</p></div></body>").contains("oxygen")
+}
+
+test "nothing active gets through" {
+    let html = "<article><p onclick=evil()>${long(6)}<a href='java&#115;cript:evil()'>x</a><a href=' javascript:evil()'>y</a><a href='/fine?a=1&amp;b=2'>z</a><img src=x onerror=evil()><img src='https://t.test/p.gif' width=1><iframe src=https://bad.test></iframe><object data=x></object><style>p{}</style></p></article>"
+    let body = body_of(html)
+    for bad in ["evil", "script", "onerror", "onclick", "iframe", "object", "<style", "p.gif"] { assert !body.contains(bad) }
+    assert body.contains("<a href=\"/fine?a=1&amp;b=2\">z</a>") && body.contains("<img loading=lazy src=\"x\"")
+}
+
+test "quotes cannot break out of an attribute" {
+    let body = body_of("<article><p>${long(6)}<a href='/a\"><script>evil()</script>'>x</a><img alt='\"><b onx=1>' src=/i.png></p></article>")
+    assert !body.contains("<script") && !body.contains("<b onx")
+}
+
+test "links" {
+    assert safe_link("https://a.test/?q=1:2") == "https://a.test/?q=1:2"
+    assert safe_link("page.html") == "page.html"
+    assert safe_link("JaVaScRiPt:alert(1)") == ""
+    assert safe_link("java\tscript&colon;alert(1)") == ""
+    assert safe_link("data:text/html,x") == ""
+    assert safe_link("#top") == ""
+}
+
+test "attributes" {
+    let a = " class=\"one two\" data-id='7' hidden src = /x.png alt"
+    assert attribute(a, "class") == "one two" && attribute(a, "data-id") == "7" && attribute(a, "src") == "/x.png"
+    assert attribute(a, "alt") == "" && attribute(a, "id") == ""
+}
+
+test "very deep and broken pages do no harm" {
+    let deep = ""
+    for _ in 0..20000 { deep.push("<div>") }
+    deep.push("<p>${long(8)}")
+    assert body_of(deep).contains("oxygen")
+    for html in ["<", "<a", "<a href", "<a href=", "<a href='", "</", "<!--", "<!", "<p", "<script>", "< p", "<title>", "<img src"] { assert body_of(html) == "none" }
+}

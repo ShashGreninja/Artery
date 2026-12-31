@@ -23,6 +23,8 @@ pub struct Tab {
     broken: bool
     /// One of those pages is on its way in, so the next load to start is Artery's.
     explaining: bool
+    /// What the reader is showing in this tab.
+    article: Option<artery.reader.Article>
     /// The last address written to history.
     recorded: str
     /// When the tab was last in front, in seconds.
@@ -123,7 +125,7 @@ priv fn Browser.insert_tab(mut b: Browser, at: u64, url: str, title: str) needs 
     Gtk.box_reorder_after(b.w.tabs, button.root, after)
     let tab = Tab {
         id: b.next_id, view: 0, saved: 0, url: url.clone(), title: title.clone(), waiting: false, loading: false, linked: false
-        playing: false, muted: false, broken: false, explaining: false, recorded: "", used: seconds(), button
+        playing: false, muted: false, broken: false, explaining: false, article: .None, recorded: "", used: seconds(), button
     }
     b.next_id += 1
     b.tabs.insert(at, move tab) catch { std.NotFound { .. } => return }
@@ -773,6 +775,7 @@ pub fn Browser.run(mut b: Browser, command: Command) needs { Native, Machine } {
             .Reload | .ReloadFresh => { Web.view_reload(b.peek.view); return }
             .Stop => { Web.view_stop(b.peek.view); return }
             .CloseTab => { b.close_peek(); return }
+            .Read => { b.keep_peek(); b.run(.Read); return }
             .Find | .Play => b.close_peek()
             _ => ()
         }
@@ -830,6 +833,9 @@ pub fn Browser.run(mut b: Browser, command: Command) needs { Native, Machine } {
             b.view_changed(at)
         }
         .ToggleBlocking => b.toggle_blocking()
+        .Read => b.toggle_reader()
+        .ReadWider => b.set_reader_width(b.settings.reader_width + 8)
+        .ReadNarrower => b.set_reader_width(b.settings.reader_width - 8)
         .ZoomIn => b.zoom(1.1)
         .ZoomOut => b.zoom(1.0 / 1.1)
         .ZoomReset => b.zoom(0.0)
@@ -847,6 +853,7 @@ pub fn Browser.run(mut b: Browser, command: Command) needs { Native, Machine } {
             b.w.use_theme(themes[index])
             paint_track(b.track, themes[index])
             for t in b.tabs { if t.view != 0 { b.paint_view(t.view) } }
+            for i in 0..b.tabs.len() { b.show_article(i) }
             b.save_settings()
         }
         .UseEngine { index } => {
@@ -866,12 +873,67 @@ priv fn Browser.save_settings(b: Browser) needs { Machine } {
 }
 
 /// Multiplies the zoom by `step`; 0 resets it.
-priv fn Browser.zoom(mut b: Browser, step: f64) needs { Native } {
+priv fn Browser.zoom(mut b: Browser, step: f64) needs { Native, Machine } {
     let view = b.tabs[b.front].view
     if view == 0 { return }
     let level = if step == 0.0 { 1.0 } else { std.num.min(std.num.max(Web.view_zoom(view) * step, 0.3), 4.0) }
     Web.view_set_zoom(view, level)
+    if b.tabs[b.front].article.is_some() { b.settings.reader_size = (level * 100.0 + 0.5).to_u64(); b.save_settings() }
     b.toast("Zoom ${(level * 100.0 + 0.5).to_u64()}%")
+}
+
+// ---------------------------------------------------------------- the reader
+
+/// Asks for the page's HTML, or goes back to the page itself.
+priv fn Browser.toggle_reader(mut b: Browser) needs { Native, Machine } {
+    let t = b.tabs[b.front]
+    if t.view == 0 || t.broken || !artery.address.is_web(t.url) { return }
+    if t.article.is_some() { Web.view_reload(t.view); return }
+    let resource = Web.view_resource(t.view)
+    if resource == 0 || t.loading && t.waiting { b.toast("The page is still loading"); return }
+    Web.resource_read(resource, 0, Calls.page_read().raw(), b.mailbox)
+}
+
+priv fn Browser.page_read(mut b: Browser, resource: u64, result: u64) needs { Native, Machine } {
+    let length: u64 = 0
+    let data = Web.resource_read_finish(resource, result, mut length, 0)
+    let from = text_of(Web.resource_url(resource))
+    let html = if data == 0 { "" } else { take_text(GLib.utf8_copy(data, length)) }
+    if data != 0 { GLib.free(data) }
+    GLib.unref(result)
+    let at = b.front
+    let view = b.tabs[at].view
+    // You may have gone elsewhere in the meantime.
+    let same = view != 0 && Web.view_resource(view) == resource && b.tabs[at].article.is_none()
+    GLib.unref(resource)
+    if !same { return }
+    // Some sites change page without loading one, and then this is the HTML of an earlier page.
+    let article: Option<artery.reader.Article> = if without_fragment(from) == without_fragment(b.tabs[at].url) { artery.reader.read(html, from) } else { .None }
+    if article.is_none() { b.toast("No article found on this page"); return }
+    b.close_find()
+    b.tabs[at].article = article
+    b.show_article(at)
+    Web.view_set_zoom(view, b.settings.reader_size.to_f64() / 100.0)
+}
+
+priv fn without_fragment(url: str) -> str { let i = url.find("#") ?? return url.clone(); url[0..i].clone() }
+
+/// Shows a tab's article in the current theme and width.
+priv fn Browser.show_article(mut b: Browser, at: u64) needs { Native } {
+    let view = b.tabs[at].view
+    if view == 0 { return }
+    if b.tabs[at].article is .Some(a) {
+        let html = artery.reader.page(a, b.tabs[at].url, artery.theme.all()[b.theme], b.settings.reader_width)
+        b.tabs[at].explaining = true
+        Web.view_load_page(view, c(html), c(b.tabs[at].url), 0)
+    }
+}
+
+priv fn Browser.set_reader_width(mut b: Browser, width: u64) needs { Native, Machine } {
+    if b.tabs[b.front].article.is_none() { b.toast("Press Ctrl+E on an article first"); return }
+    b.settings.reader_width = std.num.min(std.num.max(width, 42), 114)
+    b.save_settings()
+    b.show_article(b.front)
 }
 
 priv fn Browser.bookmark(mut b: Browser) needs { Native, Machine } {
@@ -965,7 +1027,12 @@ pub fn Browser.handle(mut b: Browser, move event: Event) needs { Native, Machine
         .FocusMoved => b.focus_moved()
         .Loaded { view, stage } => if b.tab_with_view(view) is .Some(at) {
             // A link on an error page leads back to real pages.
-            if stage == 0 { if b.tabs[at].explaining { b.tabs[at].explaining = false } else { b.tabs[at].broken = false } }
+            if stage == 0 {
+                if b.tabs[at].explaining { b.tabs[at].explaining = false } else {
+                    b.tabs[at].broken = false
+                    if b.tabs[at].article.is_some() { b.tabs[at].article = .None; Web.view_set_zoom(view, 1.0) }
+                }
+            }
             if at == b.front { b.tell_callbacks() }
             b.view_changed(at)
         }
@@ -1005,6 +1072,7 @@ pub fn Browser.handle(mut b: Browser, move event: Event) needs { Native, Machine
             }
             Gtk.window_present(b.w.window)
         }
+        .PageRead { resource, result } => b.page_read(resource, result)
         .FilterLoaded { store, result } => {
             let filter = Web.filters_load_finish(store, result, 0)
             GLib.unref(result)

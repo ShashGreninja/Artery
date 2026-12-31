@@ -31,7 +31,7 @@ test "matching prefers sites that start with the query" {
 }
 
 test "settings survive saving and loading" {
-    let s = Settings { theme: "Clot", engine: "DuckDuckGo", allowed: ["a.test", "b.test"], sleep_after: 5, shortcuts: [artery.address.Shortcut { word: "nix", name: "nixos.org", target: "https://nixos.org/s?q=%s&x=1" }] }
+    let s = Settings { theme: "Clot", engine: "DuckDuckGo", allowed: ["a.test", "b.test"], sleep_after: 5, shortcuts: [artery.address.Shortcut { word: "nix", name: "nixos.org", target: "https://nixos.org/s?q=%s&x=1" }], reader_width: 72, reader_size: 120 }
     assert decode_settings(encode_settings(s)) == s
     assert decode_settings("sleep\tsoon\n") == Settings.new()
     assert decode_settings("") == Settings.new()

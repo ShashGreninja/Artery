@@ -16,9 +16,12 @@ pub struct Settings {
     pub sleep_after: u64
     /// The user's own slash shortcuts.
     pub shortcuts: Vec<artery.address.Shortcut>
+    /// Letters on a line in the reader, and its text size in percent.
+    pub reader_width: u64
+    pub reader_size: u64
 }
 
-pub fn Settings.new() -> Settings { Settings { theme: "Arterial", engine: "Google", allowed: [], sleep_after: 20, shortcuts: [] } }
+pub fn Settings.new() -> Settings { Settings { theme: "Arterial", engine: "Google", allowed: [], sleep_after: 20, shortcuts: [], reader_width: 66, reader_size: 100 } }
 
 /// History keeps at most this many pages.
 pub const HISTORY_LIMIT: u64 = 5000
@@ -89,7 +92,7 @@ pub fn matching(pages: Vec<Page>, query: str, limit: u64) -> Vec<Page> {
 }
 
 pub fn encode_settings(s: Settings) -> str {
-    let out = "theme\t${clean(s.theme)}\nsearch\t${clean(s.engine)}\nsleep\t${s.sleep_after}\n"
+    let out = "theme\t${clean(s.theme)}\nsearch\t${clean(s.engine)}\nsleep\t${s.sleep_after}\nreader-width\t${s.reader_width}\nreader-size\t${s.reader_size}\n"
     for site in s.allowed { out.push("allow\t${clean(site)}\n") }
     for x in s.shortcuts { out.push("shortcut\t${clean(x.word)} ${clean(x.target)}\n") }
     out
@@ -101,6 +104,8 @@ pub fn decode_settings(text: str) -> Settings {
         if p.url == "theme" { s.theme = p.title.clone() }
         if p.url == "search" { s.engine = p.title.clone() }
         if p.url == "sleep" { s.sleep_after = std.num.parse_u64(p.title) ?? s.sleep_after }
+        if p.url == "reader-width" { s.reader_width = std.num.min(std.num.max(std.num.parse_u64(p.title) ?? 66, 42), 114) }
+        if p.url == "reader-size" { s.reader_size = std.num.min(std.num.max(std.num.parse_u64(p.title) ?? 100, 30), 400) }
         if p.url == "shortcut" { if artery.address.read_shortcut(p.title) is .Some(x) { s.shortcuts.push(x) } }
         if p.url == "allow" { s.allowed.push(p.title.clone()) }
     }

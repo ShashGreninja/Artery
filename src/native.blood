@@ -152,6 +152,8 @@ pub extern service GLib {
     fn special_dir(which: i32) -> Option<std.ffi.CStr> = "g_get_user_special_dir"
     fn open_with_default(uri: std.ffi.CStr, context: u64, error: u64) -> i32 = "g_app_info_launch_default_for_uri"
 
+    /// A copy with a final zero and anything that is not UTF-8 replaced.
+    fn utf8_copy(data: u64, length: u64) -> Option<std.ffi.CStr> = "g_utf8_make_valid"
     fn zone_new(name: std.ffi.CStr) -> u64 = "g_time_zone_new_identifier"
     fn zone_unref(zone: u64) = "g_time_zone_unref"
     fn time_now(zone: u64) -> u64 = "g_date_time_new_now"
@@ -182,6 +184,10 @@ pub extern service Web {
     fn view_load(view: u64, uri: std.ffi.CStr) = "webkit_web_view_load_uri"
     fn view_load_request(view: u64, request: u64) = "webkit_web_view_load_request"
     fn view_load_page(view: u64, html: std.ffi.CStr, uri: std.ffi.CStr, base: u64) = "webkit_web_view_load_alternate_html"
+    fn view_resource(view: u64) -> u64 = "webkit_web_view_get_main_resource"
+    fn resource_url(resource: u64) -> Option<std.ffi.CStr> = "webkit_web_resource_get_uri"
+    fn resource_read(resource: u64, cancellable: u64, callback: u64, data: u64) = "webkit_web_resource_get_data"
+    fn resource_read_finish(resource: u64, result: u64, mut length: u64, error: u64) -> u64 = "webkit_web_resource_get_data_finish"
     fn view_reload(view: u64) = "webkit_web_view_reload"
     fn view_reload_fresh(view: u64) = "webkit_web_view_reload_bypass_cache"
     fn view_stop(view: u64) = "webkit_web_view_stop_loading"

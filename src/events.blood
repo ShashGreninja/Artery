@@ -25,6 +25,8 @@ pub enum Event {
     PeekLeft
     /// Another launch of Artery handed over; an empty address means just come to the front.
     OpenHere { url: str }
+    /// A page's HTML has been handed over for the reader.
+    PageRead { resource: u64, result: u64 }
     FilterLoaded { store: u64, result: u64 }
     FilterSaved { store: u64, result: u64 }
     DownloadNamed { download: u64, name: str }
@@ -83,6 +85,7 @@ pub extern service Calls {
     @c_symbol("artery_on_view_closed") fn view_closed() -> std.ffi.CFn<fn(u64, u64) -> ()>
     @c_symbol("artery_on_create") fn create() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>
     @c_symbol("artery_on_policy") fn policy() -> std.ffi.CFn<fn(u64, u64, i32, u64) -> i32>
+    @c_symbol("artery_on_page_read") fn page_read() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
     @c_symbol("artery_on_filter_loaded") fn filter_loaded() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
     @c_symbol("artery_on_filter_saved") fn filter_saved() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
     @c_symbol("artery_on_download") fn download() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
@@ -272,6 +275,9 @@ priv fn on_policy(view: u64, decision: u64, kind: i32, box: u64) -> i32 needs { 
 
 @c_fn("artery_on_shade")
 priv fn on_shade(_gesture: u64, _presses: i32, _x: f64, _y: f64, box: u64) { post(box, .PeekLeft) }
+
+@c_fn("artery_on_page_read")
+priv fn on_page_read(resource: u64, result: u64, box: u64) needs { GLib } { post(box, .PageRead { resource: GLib.ref(resource), result: GLib.ref(result) }) }
 
 @c_fn("artery_on_filter_loaded")
 priv fn on_filter_loaded(store: u64, result: u64, box: u64) needs { GLib } { post(box, .FilterLoaded { store, result: GLib.ref(result) }) }
