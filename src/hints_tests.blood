@@ -1,0 +1,16 @@
+namespace artery.hints
+
+test "labels never start one another" {
+    let few = read("10 20 same https://a.test/\n-3 40 new https://b.test/\n5 5 same \n")
+    assert few.len() == 3 && few[0].label == "f" && few[1].blank && few[1].left == 0.0 - 3.0 && few[2].url == ""
+    let lines = ""
+    for i in 0..400 { lines.push("$i 1 same https://a.test/\n") }
+    let many = read(lines)
+    assert many.len() == 400
+    for i in 0..many.len() { assert many[i].label.len() == 2; for j in 0..i { assert many[i].label != many[j].label } }
+}
+
+test "a broken answer gives no labels" {
+    assert read("").is_empty()
+    assert read("x y same https://a.test/\n1 2").is_empty()
+}

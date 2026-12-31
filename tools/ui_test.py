@@ -293,6 +293,16 @@ def test_reader_leaves_other_pages_alone():
     a = Artery(BASE + "/two"); wait(lambda: said("two shown"), "the page"); painted(); seen.clear()
     a.key("ctrl+e"); painted(); assert not paths(), paths(); a.quit()
 
+def test_labels_open_links_and_reach_text_boxes():
+    a = Artery(BASE + "/forms"); wait(lambda: said("form shown"), "the page"); painted()
+    a.key("ctrl+j"); painted(); a.type("f"); time.sleep(0.3); a.type("hi"); a.key("enter"); wait(lambda: "/sent?q=hi" in paths(), "the text box to be reached")
+    a.key("alt+left"); painted(); seen.clear(); a.key("ctrl+j"); painted(); a.key("esc"); time.sleep(0.2); a.key("ctrl+shift+j"); painted(); a.type("j"); wait(lambda: said("two shown"), "the link to open behind")
+    a.quit(); assert a.saved("tabs").startswith("front\t0") and "/two" in a.saved("tabs"), a.saved("tabs")
+
+def test_labels_follow_plain_links():
+    a = Artery(BASE + "/toform"); wait(lambda: said("toform shown"), "the page"); painted()
+    a.key("ctrl+plus", "ctrl+j"); painted(); a.type("f"); wait(lambda: said("form shown"), "the link to be followed"); a.quit()
+
 def test_runner_starts_with_space_and_keeps_the_best():
     a = Artery(); a.key("space"); wait(lambda: a.saved("best-run").strip().isdigit(), "a run to end", 12)
     a.key("esc"); a.type(f"{BASE}/keys"); a.key("enter"); wait(lambda: "/keys" in paths(), "the search box to work again"); painted()

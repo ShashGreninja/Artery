@@ -1,0 +1,136 @@
+/// The small library WebKit loads next to each page, so Ctrl+J can find its links.
+///
+/// It does nothing until asked. It works in a script world of its own, where a page cannot
+/// change what `querySelectorAll` and the rest mean, and it only ever reads places and
+/// addresses or clicks what the user chose.
+namespace artery.page
+
+/// Things a person can click or type into.
+priv const TARGETS: str = "a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[contenteditable=true]"
+/// More labels than this would be no help.
+priv const MOST: u32 = 400
+
+pub extern service Page {
+    fn world_new() -> u64 = "webkit_script_world_new"
+    fn get_data(object: u64, name: std.ffi.CStr) -> u64 = "g_object_get_data"
+    fn set_data(object: u64, name: std.ffi.CStr, data: u64) = "g_object_set_data"
+    fn main_frame(page: u64) -> u64 = "webkit_web_page_get_main_frame"
+    fn frame_context(frame: u64, world: u64) -> u64 = "webkit_frame_get_js_context_for_script_world"
+    fn message_name(message: u64) -> Option<std.ffi.CStr> = "webkit_user_message_get_name"
+    fn message_reply(message: u64, reply: u64) = "webkit_user_message_send_reply"
+
+    fn value(context: u64, name: std.ffi.CStr) -> u64 = "jsc_context_get_value"
+    fn clear_exception(context: u64) = "jsc_context_clear_exception"
+    fn new_text(context: u64, text: std.ffi.CStr) -> u64 = "jsc_value_new_string"
+    fn new_number(context: u64, number: f64) -> u64 = "jsc_value_new_number"
+    fn property(value: u64, name: std.ffi.CStr) -> u64 = "jsc_value_object_get_property"
+    fn item(value: u64, index: u32) -> u64 = "jsc_value_object_get_property_at_index"
+    fn call(value: u64, name: std.ffi.CStr, count: u32, @ptr arguments: [u64]) -> u64 = "jsc_value_object_invoke_methodv"
+    fn number(value: u64) -> f64 = "jsc_value_to_double"
+    fn text(value: u64) -> Option<std.ffi.CStr> = "jsc_value_to_string"
+    fn truth(value: u64) -> i32 = "jsc_value_to_boolean"
+    fn is_object(value: u64) -> i32 = "jsc_value_is_object"
+
+    @c_symbol("artery_page_created") fn page_created() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("artery_page_asked") fn asked() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+}
+
+@export("webkit_web_process_extension_initialize")
+pub fn initialize(extension: u64) needs { artery.GLib, Page } {
+    let _ = artery.GLib.connect(extension, c"page-created", Page.page_created().raw(), 0, 0, 0)
+}
+
+@c_fn("artery_page_created")
+priv fn on_page_created(_extension: u64, page: u64, _data: u64) needs { artery.GLib, Page } {
+    let _ = artery.GLib.connect(page, c"user-message-received", Page.asked().raw(), 0, 0, 0)
+}
+
+/// `hints` answers with a line for each target in view: left, top, whether it opens a new
+/// window, and its address. `press` with a left and top clicks the target there.
+@c_fn("artery_page_asked")
+priv fn on_asked(page: u64, message: u64, _data: u64) -> i32 needs { artery.GLib, artery.Web, Page } {
+    let name = artery.text_of(Page.message_name(message))
+    if name != "hints" && name != "press" { return 0 }
+    // Made on first use: a script world costs every page some time and memory once it exists.
+    let world = Page.get_data(page, c"artery-world")
+    if world == 0 { world = Page.world_new(); Page.set_data(page, c"artery-world", world) }
+    let context = Page.frame_context(Page.main_frame(page), world)
+    let place = if name == "press" { artery.text_of(artery.Web.text_get(artery.Web.message_parameters(message), 0)) } else { "" }
+    let answer = provide { std.mem.Arena } { search(context, place) }
+    Page.clear_exception(context)
+    provide { std.mem.Arena } { Page.message_reply(message, artery.Web.message_new(c"found", artery.Web.text_new(artery.c(answer)))) }
+    artery.GLib.unref(context)
+    1
+}
+
+/// Lists the targets in view, or clicks the one at `place` when that is given.
+priv fn search(context: u64, place: str) -> str needs { artery.GLib, Page, std.mem.Arena } {
+    let out = ""
+    let document = Page.value(context, c"document")
+    let width = number_of(Page.value(context, c"innerWidth"))
+    let height = number_of(Page.value(context, c"innerHeight"))
+    let query = Page.new_text(context, artery.c(TARGETS))
+    let list = Page.call(document, c"querySelectorAll", 1, [query])
+    let total = number_of(Page.property(list, c"length")).to_u32()
+    let found: u32 = 0
+    for i in 0..total {
+        if found == MOST { break }
+        let target = Page.item(list, i)
+        let rects = Page.call(target, c"getClientRects", 0, [])
+        if number_of(Page.property(rects, c"length")) > 0.0 {
+            let r = Page.item(rects, 0)
+            let left = number_of(Page.property(r, c"left"))
+            let top = number_of(Page.property(r, c"top"))
+            let w = number_of(Page.property(r, c"width"))
+            let h = number_of(Page.property(r, c"height"))
+            artery.GLib.unref(r)
+            let inside = w > 2.0 && h > 2.0 && left + w > 2.0 && top + h > 2.0 && left < width - 2.0 && top < height - 2.0
+            if inside && on_top(context, document, target, left + w / 2.0, top + h / 2.0, width, height) {
+                found += 1
+                let here = "${left.to_i64()} ${top.to_i64()}"
+                if place.is_empty() {
+                    let blank = text_from(Page.property(target, c"target")) == "_blank"
+                    let address = text_from(Page.property(target, c"href"))
+                    out.push("$here ${if blank { "new" } else { "same" }} $address\n")
+                } else if here == place {
+                    // Focus first: that is all a text box needs, and a click does the rest.
+                    artery.GLib.unref(Page.call(target, c"focus", 0, []))
+                    artery.GLib.unref(Page.call(target, c"click", 0, []))
+                    out = "pressed"
+                    found = MOST
+                }
+            }
+        }
+        artery.GLib.unref(rects)
+        artery.GLib.unref(target)
+    }
+    for v in [list, query, document] { artery.GLib.unref(v) }
+    out
+}
+
+/// Whether nothing else, such as a cookie banner, covers the target's middle.
+priv fn on_top(context: u64, document: u64, target: u64, x: f64, y: f64, width: f64, height: f64) -> bool needs { artery.GLib, Page } {
+    let across = Page.new_number(context, std.num.min(std.num.max(x, 1.0), width - 1.0))
+    let down = Page.new_number(context, std.num.min(std.num.max(y, 1.0), height - 1.0))
+    let hit = Page.call(document, c"elementFromPoint", 2, [across, down])
+    artery.GLib.unref(across)
+    artery.GLib.unref(down)
+    let answer = false
+    if Page.is_object(hit) != 0 {
+        let same = Page.call(target, c"contains", 1, [hit])
+        answer = Page.truth(same) != 0
+        artery.GLib.unref(same)
+    }
+    artery.GLib.unref(hit)
+    answer
+}
+
+priv fn number_of(value: u64) -> f64 needs { artery.GLib, Page } { let n = Page.number(value); artery.GLib.unref(value); if n == n { n } else { 0.0 } }
+
+priv fn text_from(value: u64) -> str needs { artery.GLib, Page } {
+    let t = Page.text(value)
+    let out = artery.text_of(t)
+    if t is .Some(p) { artery.GLib.free(p.as_ptr()) }
+    artery.GLib.unref(value)
+    if out == "undefined" { "" } else { out }
+}

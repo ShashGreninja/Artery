@@ -81,6 +81,12 @@ pub struct Browser {
     /// The page floating over the front tab; its `view` is 0 when there is none.
     peek: Peek
     peek_broken: bool
+    /// Labels on links, the layer they sit on (0 when they are away) and the page they are for.
+    hints: Vec<artery.hints.Hint>
+    hint_layer: u64
+    hint_view: u64
+    hint_typed: str
+    hint_behind: bool
     /// The runner on the start page.
     track: u64
     playing: bool
@@ -107,7 +113,7 @@ pub fn Browser.new(mailbox: u64, w: Window, private: bool, move folders: Folders
     Browser {
         mailbox, w, private, folders, settings, theme, engine, tabs: [], front: 0, next_id: 1, closed: [], bookmarks
         history: [], history_ready: false, items: [], chosen: 0, panel: .Closed, typed: false, find_open: false
-        downloads: [], toasts: 0, peek: NO_PEEK, peek_broken: false, track, playing: false, tabs_changed: false, quitting: false
+        downloads: [], toasts: 0, peek: NO_PEEK, peek_broken: false, hints: [], hint_layer: 0, hint_view: 0, hint_typed: "", hint_behind: false, track, playing: false, tabs_changed: false, quitting: false
         session: 0, content: 0, view_settings: 0, filters: 0, filters_ready: false, reload_when_ready: false
     }
 }
@@ -177,6 +183,7 @@ priv fn Browser.save_tabs(mut b: Browser) needs { Machine } {
 /// Brings the tab at `at` to the front, waking it if it sleeps.
 pub fn Browser.show(mut b: Browser, at: u64) needs { Native, Machine } {
     b.end_game()
+    b.close_hints()
     b.close_peek()
     if b.front < b.tabs.len() {
         set_class(b.tabs[b.front].button.root, c"active", false)
@@ -254,11 +261,24 @@ priv fn Browser.start_web(mut b: Browser) needs { Native } {
     }
     Web.session_block_tracking(b.session, 1)
     let _ = GLib.connect(b.session, c"download-started", Calls.download().raw(), b.mailbox, 0, 0)
+    b.add_page_library()
     b.content = Web.content_new()
     b.view_settings = Web.settings_new()
     Web.settings_allow_inspector(b.view_settings, 1)
     b.filters = Web.filters_new(c("${b.folders.cache}/blocking"))
     b.load_filters()
+}
+
+/// Has WebKit load Artery's page library, which finds links for their labels. It sits in
+/// `pages` beside a fresh build and in `lib/artery` once installed.
+priv fn Browser.add_page_library(b: Browser) needs { Native } {
+    let program = take_text(GLib.read_link(c"/proc/self/exe", 0))
+    let cut = program.len()
+    while cut > 0 && program.byte(cut - 1) != '/' { cut -= 1 }
+    for place in ["pages", "../lib/artery"] {
+        let folder = "${program[0..cut]}$place"
+        if GLib.file_test(c("$folder/libartery-page.so"), 16) != 0 { Web.context_add_library(Web.context(), c(folder)); return }
+    }
 }
 
 priv fn Browser.load_filters(mut b: Browser) needs { Native } {
@@ -490,6 +510,7 @@ priv fn Browser.tell_callbacks(b: Browser) {
     let search = if t.view == 0 && t.url.is_empty() && !b.playing { b.w.search } else { 0 }
     let stranded = t.broken && !wanted && !b.playing
     let playing = b.playing && !open
+    let hinting = b.hint_layer != 0
     std.hot.with_box_mut<Mailbox, ()>(b.mailbox) { mut m =>
         m.panel_open = open
         m.escape_wanted = wanted
@@ -497,6 +518,7 @@ priv fn Browser.tell_callbacks(b: Browser) {
         m.stranded = stranded
         m.playing = playing
         m.peek = peek
+        m.hinting = hinting
     }
 }
 
@@ -690,6 +712,7 @@ priv fn Browser.show_peek_title(b: Browser) needs { Native } {
 priv fn Browser.close_peek(mut b: Browser) needs { Native } {
     let p = b.peek
     if p.view == 0 { return }
+    b.close_hints()
     b.peek = NO_PEEK
     b.w.close_peek(p)
     Web.view_end_process(p.view)
@@ -776,6 +799,7 @@ pub fn Browser.run(mut b: Browser, command: Command) needs { Native, Machine } {
             .Stop => { Web.view_stop(b.peek.view); return }
             .CloseTab => { b.close_peek(); return }
             .Read => { b.keep_peek(); b.run(.Read); return }
+            .Hints { behind } => { b.ask_for_links(b.peek.view, behind); return }
             .Find | .Play => b.close_peek()
             _ => ()
         }
@@ -834,6 +858,7 @@ pub fn Browser.run(mut b: Browser, command: Command) needs { Native, Machine } {
         }
         .ToggleBlocking => b.toggle_blocking()
         .Read => b.toggle_reader()
+        .Hints { behind } => b.ask_for_links(view, behind)
         .ReadWider => b.set_reader_width(b.settings.reader_width + 8)
         .ReadNarrower => b.set_reader_width(b.settings.reader_width - 8)
         .ZoomIn => b.zoom(1.1)
@@ -880,6 +905,85 @@ priv fn Browser.zoom(mut b: Browser, step: f64) needs { Native, Machine } {
     Web.view_set_zoom(view, level)
     if b.tabs[b.front].article.is_some() { b.settings.reader_size = (level * 100.0 + 0.5).to_u64(); b.save_settings() }
     b.toast("Zoom ${(level * 100.0 + 0.5).to_u64()}%")
+}
+
+// ---------------------------------------------------------------- link labels
+
+priv fn Browser.ask_for_links(mut b: Browser, view: u64, behind: bool) needs { Native } {
+    if view == 0 { return }
+    b.close_hints()
+    b.close_panel()
+    b.hint_behind = behind
+    Web.view_ask(view, Web.message_new(c"hints", 0), 0, Calls.hints_found().raw(), b.mailbox)
+}
+
+priv fn Browser.show_hints(mut b: Browser, view: u64, result: u64) needs { Native } {
+    let reply = Web.view_ask_finish(view, result, 0)
+    GLib.unref(result)
+    let answer = if reply == 0 { "" } else { text_of(Web.text_get(Web.message_parameters(reply), 0)) }
+    if reply != 0 { GLib.unref(reply) }
+    // You may have gone elsewhere in the meantime.
+    let front = if b.peek.view != 0 { b.peek.view } else { b.tabs[b.front].view }
+    if view != front || b.hint_layer != 0 { return }
+    b.hints = artery.hints.read(answer)
+    if b.hints.is_empty() { b.toast(if reply == 0 { "Links cannot be labelled on this page" } else { "No links in view" }); return }
+    let layer = Gtk.fixed_new()
+    let click = Gtk.click_gesture_new()
+    let _ = GLib.connect(click, c"pressed", Calls.hints_click().raw(), b.mailbox, 0, 0)
+    Gtk.add_controller(layer, click)
+    let corner = Point { x: 0.0, y: 0.0 }
+    let _ = Gtk.compute_point(view, b.w.overlay, Point { x: 0.0, y: 0.0 }, mut corner)
+    let zoom = Web.view_zoom(view)
+    for i in 0..b.hints.len() {
+        let label = Gtk.label_new(c(std.text.ascii_upper_str(b.hints[i].label)))
+        Gtk.add_class(label, c"hint")
+        let x = std.num.max(b.hints[i].left * zoom - 6.0, 0.0) + corner.x.to_f64()
+        let y = std.num.max(b.hints[i].top * zoom - 4.0, 0.0) + corner.y.to_f64()
+        Gtk.fixed_put(layer, label, x, y)
+        b.hints[i].widget = label
+    }
+    Gtk.overlay_add(b.w.overlay, layer)
+    b.hint_layer = layer
+    b.hint_view = view
+    b.hint_typed = ""
+    b.tell_callbacks()
+}
+
+priv fn Browser.close_hints(mut b: Browser) needs { Native } {
+    if b.hint_layer == 0 { return }
+    Gtk.overlay_remove(b.w.overlay, b.hint_layer)
+    b.hint_layer = 0
+    b.hint_view = 0
+    b.hints = []
+    b.tell_callbacks()
+}
+
+priv fn Browser.type_hint(mut b: Browser, letter: u8, behind: bool) needs { Native, Machine } {
+    if b.hint_layer == 0 { return }
+    if letter <= 127 { b.hint_typed.push_ascii(letter) }
+    let left: u64 = 0
+    for h in b.hints {
+        let fits = h.label.starts_with(b.hint_typed)
+        if fits { left += 1 }
+        Gtk.set_visible(h.widget, if fits { 1 } else { 0 })
+    }
+    if left == 0 { b.close_hints(); return }
+    for h in b.hints { if h.label == b.hint_typed { let hint = h.clone(); b.follow(hint, behind || b.hint_behind); return } }
+}
+
+/// Opens or presses what the label is on. The page does the pressing, so buttons, menus and
+/// text boxes work as well as links.
+priv fn Browser.follow(mut b: Browser, hint: artery.hints.Hint, behind: bool) needs { Native, Machine } {
+    let view = b.hint_view
+    b.close_hints()
+    if artery.address.is_web(hint.url) && (behind || hint.blank) {
+        let at = b.front + 1
+        b.insert_tab(at, hint.url, "")
+        if behind { b.wake(at) } else { b.show(at) }
+        return
+    }
+    let _ = Gtk.grab_focus(view)
+    Web.view_ask(view, Web.message_new(c"press", Web.text_new(c(hint.place))), 0, 0, 0)
 }
 
 // ---------------------------------------------------------------- the reader
@@ -1025,7 +1129,11 @@ pub fn Browser.handle(mut b: Browser, move event: Event) needs { Native, Machine
         }
         .Escape => b.escape()
         .FocusMoved => b.focus_moved()
+        .HintsFound { view, result } => b.show_hints(view, result)
+        .HintKey { letter, behind } => b.type_hint(letter, behind)
+        .HintsLeft => b.close_hints()
         .Loaded { view, stage } => if b.tab_with_view(view) is .Some(at) {
+            if stage == 0 { b.close_hints() }
             // A link on an error page leads back to real pages.
             if stage == 0 {
                 if b.tabs[at].explaining { b.tabs[at].explaining = false } else {

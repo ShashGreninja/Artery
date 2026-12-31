@@ -8,6 +8,8 @@ pub enum Command {
     FocusAddress, OpenPalette, Find
     Back, Forward, Reload, ReloadFresh, Stop
     Bookmark, ToggleMute, ToggleBlocking, Read, ReadWider, ReadNarrower
+    /// Label every link; `behind` opens the chosen one in a tab in the background.
+    Hints { behind: bool }
     ZoomIn, ZoomOut, ZoomReset, Fullscreen
     PrivateWindow, Play, Quit
     UseTheme { index: u64 }
@@ -33,6 +35,8 @@ pub fn commands() -> Vec<CommandInfo> {
         CommandInfo { name: "Reload", keys: "Ctrl+R", command: .Reload },
         CommandInfo { name: "Reload without cache", keys: "Ctrl+Shift+R", command: .ReloadFresh },
         CommandInfo { name: "Bookmark this page", keys: "Ctrl+D", command: .Bookmark },
+        CommandInfo { name: "Label links to open by keyboard", keys: "Ctrl+J", command: .Hints { behind: false } },
+        CommandInfo { name: "Label links to open in the background", keys: "Ctrl+Shift+J", command: .Hints { behind: true } },
         CommandInfo { name: "Read without distractions", keys: "Ctrl+E", command: .Read },
         CommandInfo { name: "Reader: wider lines", keys: "", command: .ReadWider },
         CommandInfo { name: "Reader: narrower lines", keys: "", command: .ReadNarrower },
@@ -99,13 +103,13 @@ pub fn shortcut(key: u32, held: u32) -> Option<Command> {
     if shift {
         return match letter {
             't' => .Some(.ReopenTab), 'r' => .Some(.ReloadFresh), 'n' => .Some(.PrivateWindow)
-            'b' => .Some(.ToggleBlocking), _ => .None
+            'b' => .Some(.ToggleBlocking), 'j' => .Some(.Hints { behind: true }), _ => .None
         }
     }
     if key >= '1' && key <= '9' { return .Some(.GoToTab { index: (key - '1').to_u64() }) }
     match letter {
         't' => .Some(.NewTab), 'w' => .Some(.CloseTab), 'l' => .Some(.FocusAddress), 'k' => .Some(.OpenPalette)
-        'f' => .Some(.Find), 'r' => .Some(.Reload), 'd' => .Some(.Bookmark), 'm' => .Some(.ToggleMute), 'e' => .Some(.Read)
+        'f' => .Some(.Find), 'r' => .Some(.Reload), 'd' => .Some(.Bookmark), 'm' => .Some(.ToggleMute), 'e' => .Some(.Read), 'j' => .Some(.Hints { behind: false })
         '0' => .Some(.ZoomReset), 'q' => .Some(.Quit), _ => .None
     }
 }

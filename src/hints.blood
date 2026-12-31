@@ -1,0 +1,39 @@
+/// The letters Ctrl+J puts on links. [[artery.page]] finds the links themselves.
+namespace artery.hints
+
+/// Home row first, so most labels are easy to reach.
+priv const LETTERS: str = "fjdkslaghrueiwoqptyvbncmxz"
+
+@derive(Eq, Show)
+pub struct Hint {
+    pub label: str
+    /// Where the target is in the page, as the page library reported it.
+    pub place: str
+    pub left: f64
+    pub top: f64
+    pub url: str
+    /// The link asks for a window of its own.
+    pub blank: bool
+    /// The label on screen.
+    pub widget: u64
+}
+
+/// Reads the page library's answer. Labels all have the same length, so none starts another.
+pub fn read(answer: str) -> Vec<Hint> {
+    let found: Vec<Hint> = []
+    for line in answer.split("\n") {
+        let parts = [p.clone() for p in line.split(" ")]
+        if parts.len() < 3 { continue }
+        let left = std.num.parse_f64(parts[0]) catch { std.Malformed { .. } => continue }
+        let top = std.num.parse_f64(parts[1]) catch { std.Malformed { .. } => continue }
+        let url = if parts.len() > 3 { parts[3].clone() } else { "" }
+        found.push(Hint { label: "", place: "${parts[0]} ${parts[1]}", left, top, url, blank: parts[2] == "new", widget: 0 })
+    }
+    let one = found.len() <= LETTERS.len()
+    for i in 0..found.len() {
+        let second = LETTERS[i % LETTERS.len()..i % LETTERS.len() + 1].clone()
+        let first = i / LETTERS.len() % LETTERS.len()
+        found[i].label = if one { second } else { "${LETTERS[first..first + 1]}$second" }
+    }
+    found
+}
