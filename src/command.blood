@@ -11,7 +11,10 @@ pub enum Command {
     /// Label every link; `behind` opens the chosen one in a tab in the background.
     Hints { behind: bool }
     ZoomIn, ZoomOut, ZoomReset, Fullscreen
-    PrivateWindow, Play, Quit
+    InCapWindow, Play, Quit
+    ShowHistory, ShowBookmarks, ShowDownloads, ShowAnswers, ClearData
+    /// Answer the question a website is asking.
+    Allow, Block
     UseTheme { index: u64 }
     UseEngine { index: u64 }
 }
@@ -46,7 +49,12 @@ pub fn commands() -> Vec<CommandInfo> {
         CommandInfo { name: "Zoom out", keys: "Ctrl+-", command: .ZoomOut },
         CommandInfo { name: "Reset zoom", keys: "Ctrl+0", command: .ZoomReset },
         CommandInfo { name: "Full screen", keys: "F11", command: .Fullscreen },
-        CommandInfo { name: "New private window", keys: "Ctrl+Shift+N", command: .PrivateWindow },
+        CommandInfo { name: "New InCap window (private)", keys: "Ctrl+Shift+N", command: .InCapWindow },
+        CommandInfo { name: "History", keys: "Ctrl+H", command: .ShowHistory },
+        CommandInfo { name: "Bookmarks", keys: "Ctrl+Shift+O", command: .ShowBookmarks },
+        CommandInfo { name: "Downloads", keys: "Ctrl+Shift+Y", command: .ShowDownloads },
+        CommandInfo { name: "Clear browsing data", keys: "Ctrl+Shift+Del", command: .ClearData },
+        CommandInfo { name: "Site permissions", keys: "", command: .ShowAnswers },
         CommandInfo { name: "Run, little cell", keys: "Space on the start page", command: .Play },
         CommandInfo { name: "Quit", keys: "Ctrl+Q", command: .Quit },
     ]
@@ -63,6 +71,7 @@ pub const KEY_ESCAPE: u32 = 0xff1b
 pub const KEY_ENTER: u32 = 0xff0d
 pub const KEY_KEYPAD_ENTER: u32 = 0xff8d
 pub const KEY_SPACE: u32 = 0x20
+pub const KEY_DELETE: u32 = 0xffff
 pub const KEY_UP: u32 = 0xff52
 pub const KEY_DOWN: u32 = 0xff54
 priv const KEY_LEFT: u32 = 0xff51
@@ -99,17 +108,18 @@ pub fn shortcut(key: u32, held: u32) -> Option<Command> {
     // `+` needs Shift on most layouts, so zoom ignores it.
     if key == '+' || key == '=' || key == KEY_KEYPAD_ADD { return .Some(.ZoomIn) }
     if key == '-' || key == KEY_KEYPAD_SUBTRACT { return .Some(.ZoomOut) }
+    if key == KEY_DELETE { return if shift { .Some(.ClearData) } else { .None } }
     let letter = if key >= 'A' && key <= 'Z' { key + 32 } else { key }
     if shift {
         return match letter {
-            't' => .Some(.ReopenTab), 'r' => .Some(.ReloadFresh), 'n' => .Some(.PrivateWindow)
+            't' => .Some(.ReopenTab), 'r' => .Some(.ReloadFresh), 'n' => .Some(.InCapWindow), 'o' => .Some(.ShowBookmarks), 'y' => .Some(.ShowDownloads)
             'b' => .Some(.ToggleBlocking), 'j' => .Some(.Hints { behind: true }), _ => .None
         }
     }
     if key >= '1' && key <= '9' { return .Some(.GoToTab { index: (key - '1').to_u64() }) }
     match letter {
         't' => .Some(.NewTab), 'w' => .Some(.CloseTab), 'l' => .Some(.FocusAddress), 'k' => .Some(.OpenPalette)
-        'f' => .Some(.Find), 'r' => .Some(.Reload), 'd' => .Some(.Bookmark), 'm' => .Some(.ToggleMute), 'e' => .Some(.Read), 'j' => .Some(.Hints { behind: false })
+        'f' => .Some(.Find), 'r' => .Some(.Reload), 'd' => .Some(.Bookmark), 'm' => .Some(.ToggleMute), 'e' => .Some(.Read), 'j' => .Some(.Hints { behind: false }), 'h' => .Some(.ShowHistory)
         '0' => .Some(.ZoomReset), 'q' => .Some(.Quit), _ => .None
     }
 }

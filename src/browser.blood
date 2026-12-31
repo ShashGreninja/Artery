@@ -15,6 +15,8 @@ pub struct Tab {
     /// Set while the first page waits for the blocking rules to load.
     waiting: bool
     loading: bool
+    /// On its way to another page, so the address is already new and the title still old.
+    leaving: bool
     /// Shares its process with a tab it opened, or that opened it.
     linked: bool
     playing: bool
@@ -27,12 +29,14 @@ pub struct Tab {
     article: Option<artery.reader.Article>
     /// The last address written to history.
     recorded: str
+    /// The site this page came from, for questions it asks.
+    origin: str
     /// When the tab was last in front, in seconds.
     used: u64
     button: TabButton
 }
 
-pub struct Download { handle: u64, path: str, shown: u64, done: bool }
+pub struct Download { handle: u64, path: str, shown: u64, done: bool, at: u64 }
 
 /// What choosing a line in the panel does.
 pub enum Choice {
@@ -43,12 +47,19 @@ pub enum Choice {
     /// Finish a half-typed shortcut.
     Fill { text: str }
     Copy { text: str }
+    /// Switch what a site may do.
+    Change { origin: str, thing: str, allow: bool }
+    /// Clear data; asks again first unless `sure`.
+    Clear { sweep: Sweep, sure: bool }
+    /// A day in history, which cannot be chosen.
+    Day
+    Nothing
 }
 
 pub struct Item { name: str, detail: str, choice: Choice }
 
 @derive(Copy, Eq)
-pub enum PanelMode { Closed, Address, Start, Palette }
+pub enum PanelMode { Closed, Address, Start, Palette, History, Bookmarks, Downloads, Answers, Clearing }
 
 /// Where things are kept. `profile` is what `--profile` gave, or empty.
 pub struct Folders { data: str, cache: str, downloads: str, profile: str }
@@ -77,10 +88,21 @@ pub struct Browser {
     typed: bool
     find_open: bool
     downloads: Vec<Download>
+    downloads_ready: bool
+    /// Questions from pages, the box that shows one, which it shows and since when.
+    asks: Vec<Ask>
+    ask_box: AskBox
+    ask_shown: u64
+    ask_since: u64
+    /// Questions answered with "not now", as the view and the text.
+    dismissed: Vec<str>
+    /// What to clear, while Artery asks whether you are sure.
+    sweep: Option<Sweep>
     toasts: u64
     /// The page floating over the front tab; its `view` is 0 when there is none.
     peek: Peek
     peek_broken: bool
+    peek_origin: str
     /// An empty page that has WebKit up and running before the first real one; 0 when there is none.
     warm_view: u64
     /// When the spare graphics chip was last woken, in seconds.
@@ -108,6 +130,11 @@ pub struct Browser {
 pub fn Browser.new(mailbox: u64, w: Window, private: bool, move folders: Folders) -> Browser needs { Native, Machine } {
     let settings = artery.store.decode_settings(artery.store.load("${folders.data}/settings"))
     let bookmarks = artery.store.decode_pages(artery.store.load("${folders.data}/bookmarks"))
+    if private {
+        settings.theme = artery.theme.INCAP.clone()
+        // What you allowed in your own name does not carry over. What you blocked does.
+        settings.answers.retain { a => !a.allow }
+    }
     let theme = artery.theme.find(settings.theme)
     w.use_theme(artery.theme.all()[theme])
     let engine = artery.address.find_engine(settings.engine)
@@ -117,7 +144,7 @@ pub fn Browser.new(mailbox: u64, w: Window, private: bool, move folders: Folders
     Browser {
         mailbox, w, private, folders, settings, theme, engine, tabs: [], front: 0, next_id: 1, closed: [], bookmarks
         history: [], history_ready: false, items: [], chosen: 0, panel: .Closed, typed: false, find_open: false
-        downloads: [], toasts: 0, peek: NO_PEEK, peek_broken: false, warm_view: 0, chip_woken: 0, hints: [], hint_layer: 0, hint_view: 0, hint_typed: "", hint_behind: false, track, playing: false, tabs_changed: false, quitting: false
+        downloads: [], downloads_ready: false, asks: [], ask_box: NO_ASK_BOX, ask_shown: 0, ask_since: 0, dismissed: [], sweep: .None, toasts: 0, peek: NO_PEEK, peek_broken: false, peek_origin: "", warm_view: 0, chip_woken: 0, hints: [], hint_layer: 0, hint_view: 0, hint_typed: "", hint_behind: false, track, playing: false, tabs_changed: false, quitting: false
         session: 0, content: 0, view_settings: 0, filters: 0, filters_ready: false, reload_when_ready: false
     }
 }
@@ -135,7 +162,7 @@ priv fn Browser.insert_tab(mut b: Browser, at: u64, url: str, title: str) needs 
     Gtk.box_reorder_after(b.w.tabs, button.root, after)
     let tab = Tab {
         id: b.next_id, view: 0, saved: 0, url: url.clone(), title: title.clone(), waiting: false, loading: false, linked: false
-        playing: false, muted: false, broken: false, explaining: false, article: .None, recorded: "", used: seconds(), button
+        playing: false, muted: false, broken: false, explaining: false, leaving: false, article: .None, recorded: "", origin: "", used: seconds(), button
     }
     b.next_id += 1
     b.tabs.insert(at, move tab) catch { std.NotFound { .. } => return }
@@ -230,7 +257,8 @@ pub fn Browser.close_tab(mut b: Browser, at: u64) needs { Native, Machine } {
     }
 }
 
-priv fn Browser.drop_view(b: Browser, view: u64) needs { Native } {
+priv fn Browser.drop_view(mut b: Browser, view: u64) needs { Native, Machine } {
+    b.drop_asks(view)
     Gtk.stack_remove(b.w.stack, view)
     GLib.unref(view)
 }
@@ -247,7 +275,7 @@ priv fn Browser.move_tab(mut b: Browser, right: bool) needs { Native } {
     b.tabs_changed = true
 }
 
-priv fn Browser.tab_with_view(b: Browser, view: u64) -> Option<u64> {
+pub fn Browser.tab_with_view(b: Browser, view: u64) -> Option<u64> {
     for i in 0..b.tabs.len() { if b.tabs[i].view == view { return .Some(i) } }
     .None
 }
@@ -255,7 +283,7 @@ priv fn Browser.tab_with_view(b: Browser, view: u64) -> Option<u64> {
 // ---------------------------------------------------------------- pages
 
 /// Starts WebKit. This waits for the first page, so an empty window opens faster.
-priv fn Browser.start_web(mut b: Browser) needs { Native } {
+pub fn Browser.start_web(mut b: Browser) needs { Native } {
     if b.session != 0 { return }
     if b.private {
         b.session = Web.session_new_private()
@@ -269,6 +297,10 @@ priv fn Browser.start_web(mut b: Browser) needs { Native } {
     b.content = Web.content_new()
     b.view_settings = Web.settings_new()
     Web.settings_allow_inspector(b.view_settings, 1)
+    Web.settings_allow_calls(b.view_settings, 1)
+    // For the tests, which must not switch on a real camera.
+    if GLib.getenv(c"ARTERY_FAKE_CAMERA") != 0 { Web.settings_fake_camera(b.view_settings, 1) }
+    b.share_notifiers()
     b.filters = Web.filters_new(c("${b.folders.cache}/blocking"))
     b.load_filters()
 }
@@ -326,6 +358,18 @@ priv fn Browser.use_filters(mut b: Browser, filter: u64) needs { Native, Machine
     if b.reload_when_ready { b.reload_when_ready = false; b.run(.Reload) }
 }
 
+/// A new page has taken the place of the last one in `view`.
+priv fn Browser.arrived(mut b: Browser, view: u64, url: str) needs { Native, Machine } {
+    b.drop_asks(view)
+    Gtk.set_opacity(view, 1.0)
+    let origin = artery.permissions.origin(url)
+    if view == b.peek.view { b.peek_origin = origin } else if b.tab_with_view(view) is .Some(at) {
+        b.tabs[at].origin = origin
+        b.tabs[at].leaving = false
+        b.tabs[at].title = ""
+    }
+}
+
 /// Connects a view to the mailbox and puts it in the window as a tab's page.
 priv fn Browser.adopt(mut b: Browser, view: u64) needs { Native } {
     b.listen(view)
@@ -343,19 +387,16 @@ priv fn Browser.listen(mut b: Browser, view: u64) needs { Native } {
     let _ = GLib.connect(view, c"web-process-terminated", Calls.crash().raw(), m, 0, 0)
     let _ = GLib.connect(view, c"close", Calls.view_closed().raw(), m, 0, 0)
     let _ = GLib.connect(view, c"create", Calls.create().raw(), m, 0, 0)
+    let _ = GLib.connect(view, c"permission-request", Calls.asked().raw(), m, 0, 0)
+    let _ = GLib.connect(view, c"query-permission-state", Calls.state_asked().raw(), m, 0, 0)
     let _ = GLib.connect(view, c"decide-policy", Calls.policy().raw(), m, 0, 0)
     let finder = Web.view_finder(view)
     let _ = GLib.connect(finder, c"found-text", Calls.found().raw(), m, 0, 0)
     let _ = GLib.connect(finder, c"failed-to-find-text", Calls.not_found().raw(), m, 0, 0)
-    b.paint_view(view)
-}
-
-/// Shows the theme's colour until a page paints, instead of a white flash.
-priv fn Browser.paint_view(b: Browser, view: u64) needs { Native } {
-    let rgb = artery.theme.channels(artery.theme.all()[b.theme].ground)
-    Web.view_set_background(view, Colour {
-        red: rgb[0].to_f32() / 255.0, green: rgb[1].to_f32() / 255.0, blue: rgb[2].to_f32() / 255.0, alpha: 1.0
-    })
+    // Pages that name no background expect white behind their black text. Until the first one
+    // arrives the view stays clear, so the theme shows instead of a white flash.
+    Web.view_set_background(view, Colour { red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0 })
+    Gtk.set_opacity(view, 0.0)
 }
 
 /// Opens `url` in the tab at `at`.
@@ -391,6 +432,7 @@ priv fn Browser.wake(mut b: Browser, at: u64) needs { Native, Machine } {
 /// Loads the tab's address once the blocking rules are ready.
 priv fn Browser.begin(mut b: Browser, at: u64) needs { Native } {
     b.tabs[at].loading = true
+    b.tabs[at].leaving = true
     if !b.filters_ready { b.tabs[at].waiting = true; return }
     b.tabs[at].waiting = false
     let view = b.tabs[at].view
@@ -405,7 +447,7 @@ priv fn Browser.begin(mut b: Browser, at: u64) needs { Native } {
 }
 
 /// Frees a background tab's memory, remembering where it was.
-priv fn Browser.sleep(mut b: Browser, at: u64) needs { Native } {
+priv fn Browser.sleep(mut b: Browser, at: u64) needs { Native, Machine } {
     let view = b.tabs[at].view
     b.tabs[at].saved = Web.view_state(view)
     b.tabs[at].view = 0
@@ -415,7 +457,7 @@ priv fn Browser.sleep(mut b: Browser, at: u64) needs { Native } {
     set_class(b.tabs[at].button.root, c"asleep", true)
 }
 
-priv fn Browser.sleep_unused(mut b: Browser) needs { Native, std.sys.Clock } {
+priv fn Browser.sleep_unused(mut b: Browser) needs { Native, Machine } {
     if b.settings.sleep_after == 0 { return }
     let now = seconds()
     for i in 0..b.tabs.len() {
@@ -443,20 +485,22 @@ priv fn Browser.view_changed(mut b: Browser, at: u64) needs { Native, Machine } 
     let url = text_of(Web.view_url(view))
     if !url.is_empty() && url != "about:blank" && url != b.tabs[at].url { b.tabs[at].url = url; b.tabs_changed = true }
     let title = text_of(Web.view_title(view))
-    let renamed = title != b.tabs[at].title && !title.is_empty()
+    let renamed = !b.tabs[at].leaving && title != b.tabs[at].title && !title.is_empty()
     if renamed { b.tabs[at].title = title; b.tabs_changed = true }
     b.tabs[at].loading = b.tabs[at].waiting || Web.view_is_loading(view) != 0
     b.tabs[at].playing = Web.view_is_playing(view) != 0
     b.tabs[at].muted = Web.view_is_muted(view) != 0
-    if renamed || !b.tabs[at].loading { b.record(at) }
+    if renamed || !b.tabs[at].loading { b.record(at, false) }
     b.show_title(at)
     if at == b.front { b.refresh_bar() }
 }
 
-priv fn Browser.record(mut b: Browser, at: u64) needs { Machine } {
+/// Writes the page in a tab to history. Titles can come late, so a page without one waits for
+/// the next tick (`untitled`).
+priv fn Browser.record(mut b: Browser, at: u64, untitled: bool) needs { Machine } {
     let t = b.tabs[at]
-    if b.private || t.broken || t.title.is_empty() || t.url == t.recorded || !artery.address.is_web(t.url) { return }
-    let page = artery.store.Page { url: t.url.clone(), title: t.title.clone() }
+    if b.private || t.broken || t.leaving || t.loading && untitled || t.title.is_empty() && !untitled || t.url == t.recorded || !artery.address.is_web(t.url) { return }
+    let page = artery.store.Page { url: t.url.clone(), title: if t.title.is_empty() { t.url.clone() } else { t.title.clone() }, at: clock_seconds() }
     b.tabs[at].recorded = page.url.clone()
     artery.store.append("${b.folders.data}/history", artery.store.encode_page(page))
     if b.history_ready {
@@ -465,7 +509,7 @@ priv fn Browser.record(mut b: Browser, at: u64) needs { Machine } {
     }
 }
 
-priv fn Browser.read_history(mut b: Browser) needs { Machine } {
+pub fn Browser.read_history(mut b: Browser) needs { Machine } {
     if b.history_ready || b.private { return }
     b.history_ready = true
     let path = "${b.folders.data}/history"
@@ -533,15 +577,16 @@ pub fn Browser.toast(mut b: Browser, text: str) needs { Native } {
 
 // ---------------------------------------------------------------- the panel
 
-priv fn Browser.tell_callbacks(b: Browser) {
+pub fn Browser.tell_callbacks(b: Browser) {
     let open = b.panel != .Closed
-    let wanted = open || b.find_open || b.typed || b.peek.view != 0
+    let wanted = open || b.find_open || b.typed || b.peek.view != 0 || b.current_ask().is_some()
     let peek = b.peek.view
     let t = b.tabs[b.front]
     let search = if t.view == 0 && t.url.is_empty() && !b.playing { b.w.search } else { 0 }
     let stranded = t.broken && !wanted && !b.playing
     let playing = b.playing && !open
     let hinting = b.hint_layer != 0
+    let removing = match b.panel { .History | .Bookmarks | .Downloads | .Answers => b.w.panel_entry, _ => 0 }
     std.hot.with_box_mut<Mailbox, ()>(b.mailbox) { mut m =>
         m.panel_open = open
         m.escape_wanted = wanted
@@ -550,11 +595,16 @@ priv fn Browser.tell_callbacks(b: Browser) {
         m.playing = playing
         m.peek = peek
         m.hinting = hinting
+        m.removing = removing
     }
 }
 
 pub fn Browser.close_panel(mut b: Browser) needs { Native } {
-    if b.panel != .Closed { b.panel = .Closed; Gtk.set_visible(b.w.panel, 0) }
+    if b.panel != .Closed {
+        b.panel = .Closed
+        Gtk.set_visible(b.w.panel, 0)
+        if b.ask_box.root != 0 && b.current_ask().is_some() { Gtk.set_visible(b.ask_box.root, 1) }
+    }
     b.tell_callbacks()
 }
 
@@ -591,12 +641,29 @@ priv fn Browser.suggest(mut b: Browser, mode: PanelMode, query: str) needs { Nat
         for m in marks { if m.url == p.url { known = true } }
         if !known { b.items.push(Item { name: p.title.clone(), detail: artery.address.site(p.url), choice: .Go { url: p.url.clone() } }) }
     }
+    b.fill_panel(mode, "")
+}
+
+/// Shows `items` in the panel, with a line about its keys when there are any to explain.
+pub fn Browser.fill_panel(mut b: Browser, mode: PanelMode, keys: str) needs { Native } {
+    let hint = match mode {
+        .History => c"Search history", .Bookmarks => c"Search bookmarks", .Downloads => c"Search downloads"
+        .Answers => c"Search sites", .Clearing => c"Clear browsing data", _ => c"Type a command, tab or bookmark"
+    }
+    Gtk.entry_set_placeholder(b.w.panel_entry, hint)
+    // The palette has the answers to a site's question, so the two never overlap.
+    if b.ask_box.root != 0 { Gtk.set_visible(b.ask_box.root, 0) }
     Gtk.list_clear(b.w.panel_list)
-    for item in b.items { b.w.add_row(item.name, item.detail) }
+    b.chosen = 0
+    for i in 0..b.items.len() {
+        let item = b.items[i]
+        if item.choice is .Day { b.w.add_day(item.name); if i == b.chosen { b.chosen += 1 } } else { b.w.add_row(item.name, item.detail) }
+    }
+    Gtk.label_set_text(b.w.panel_keys, c(keys))
+    Gtk.set_visible(b.w.panel_keys, if keys.is_empty() { 0 } else { 1 })
     b.panel = mode
     b.w.place_panel(mode)
-    b.chosen = 0
-    b.w.select_row(0)
+    b.w.select_row(b.chosen)
     b.tell_callbacks()
 }
 
@@ -641,6 +708,12 @@ priv fn take_text(t: Option<std.ffi.CStr>) -> str needs { GLib } {
 }
 
 priv fn Browser.suggest_commands(mut b: Browser, q: str) {
+    if b.current_ask() is .Some(i) {
+        let site = artery.address.site(b.asks[i].origin)
+        for (name, command) in [("Allow $site", Command.Allow), ("Block $site", Command.Block)] {
+            if std.text.ascii_lower_str(name).contains(q) { b.items.push(Item { name: "$name: it ${b.asks[i].text}", detail: "", choice: .Do { command } }) }
+        }
+    }
     for info in commands() {
         if std.text.ascii_lower_str(info.name).contains(q) {
             b.items.push(Item { name: info.name.clone(), detail: info.keys.clone(), choice: .Do { command: info.command } })
@@ -648,6 +721,7 @@ priv fn Browser.suggest_commands(mut b: Browser, q: str) {
     }
     let themes = artery.theme.all()
     for i in 0..themes.len() {
+        if themes[i].name == artery.theme.INCAP && !b.private { continue }
         let name = "Theme: ${themes[i].name}"
         if std.text.ascii_lower_str(name).contains(q) {
             b.items.push(Item { name: move name, detail: if i == b.theme { "In use" } else { "" }, choice: .Do { command: .UseTheme { index: i } } })
@@ -677,6 +751,15 @@ priv fn Browser.choose(mut b: Browser, index: u64) needs { Native, Machine } {
         Gtk.editable_set_position(box, -1)
         return
     }
+    if choice is .Day || choice is .Nothing { return }
+    if choice is .Change { origin, thing, allow } {
+        artery.permissions.remember(mut b.settings.answers, origin, thing, allow)
+        b.save_settings()
+        let query = entry_text(b.w.panel_entry)
+        b.list(.Answers, query)
+        return
+    }
+    if choice is .Clear { sweep, sure: false } { b.sweep = .Some(sweep); b.list(.Clearing, ""); return }
     b.typed = false
     b.close_panel()
     match move choice {
@@ -689,7 +772,8 @@ priv fn Browser.choose(mut b: Browser, index: u64) needs { Native, Machine } {
             b.toast("Copied $text")
             b.refresh_bar()
         }
-        .Fill { .. } => ()
+        .Clear { sweep, .. } => b.clear(sweep)
+        .Fill { .. } | .Change { .. } | .Day | .Nothing => ()
     }
     // Commands leave the keyboard with the page again.
     if b.panel == .Closed && !b.find_open && b.tabs[b.front].view != 0 && !b.typed { let _ = Gtk.grab_focus(b.tabs[b.front].view) }
@@ -745,10 +829,11 @@ priv fn Browser.show_peek_title(b: Browser) needs { Native } {
 }
 
 /// Closes the floating page and frees its memory.
-priv fn Browser.close_peek(mut b: Browser) needs { Native } {
+priv fn Browser.close_peek(mut b: Browser) needs { Native, Machine } {
     let p = b.peek
     if p.view == 0 { return }
     b.close_hints()
+    b.drop_asks(p.view)
     b.peek = NO_PEEK
     b.w.close_peek(p)
     Web.view_end_process(p.view)
@@ -769,6 +854,7 @@ priv fn Browser.keep_peek(mut b: Browser) needs { Native, Machine } {
     b.insert_tab(at, text_of(Web.view_url(p.view)), text_of(Web.view_title(p.view)))
     b.tabs[at].view = p.view
     b.tabs[at].broken = b.peek_broken
+    b.tabs[at].origin = b.peek_origin.clone()
     b.show(at)
     b.view_changed(at)
 }
@@ -803,7 +889,7 @@ priv fn Browser.end_game(mut b: Browser) needs { Native } {
 
 // ---------------------------------------------------------------- find
 
-priv fn Browser.close_find(mut b: Browser) needs { Native } {
+pub fn Browser.close_find(mut b: Browser) needs { Native } {
     if !b.find_open { return }
     b.find_open = false
     Gtk.set_visible(b.w.find, 0)
@@ -903,7 +989,18 @@ pub fn Browser.run(mut b: Browser, command: Command) needs { Native, Machine } {
         .Fullscreen => {
             if Gtk.window_is_fullscreen(b.w.window) != 0 { Gtk.window_unfullscreen(b.w.window) } else { Gtk.window_fullscreen(b.w.window) }
         }
-        .PrivateWindow => b.open_private()
+        .InCapWindow => b.open_private()
+        .ShowHistory => if b.private { b.toast("InCap keeps no history") } else { b.open_list(.History) }
+        .ShowBookmarks => b.open_list(.Bookmarks)
+        .ShowDownloads => b.open_list(.Downloads)
+        .ShowAnswers => b.open_list(.Answers)
+        .ClearData => {
+            if b.private { b.toast("InCap clears itself when you close this window"); return }
+            b.sweep = .None
+            b.open_list(.Clearing)
+        }
+        .Allow => b.answer_ask(true, true)
+        .Block => b.answer_ask(false, true)
         .Play => b.play()
         .Quit => b.quitting = true
         .UseTheme { index } => {
@@ -913,7 +1010,6 @@ pub fn Browser.run(mut b: Browser, command: Command) needs { Native, Machine } {
             b.settings.theme = themes[index].name.clone()
             b.w.use_theme(themes[index])
             paint_track(b.track, themes[index])
-            for t in b.tabs { if t.view != 0 { b.paint_view(t.view) } }
             for i in 0..b.tabs.len() { b.show_article(i) }
             b.save_settings()
         }
@@ -929,7 +1025,7 @@ pub fn Browser.run(mut b: Browser, command: Command) needs { Native, Machine } {
     }
 }
 
-priv fn Browser.save_settings(b: Browser) needs { Machine } {
+pub fn Browser.save_settings(b: Browser) needs { Machine } {
     if !b.private { artery.store.save("${b.folders.data}/settings", artery.store.encode_settings(b.settings)) }
 }
 
@@ -985,7 +1081,7 @@ priv fn Browser.show_hints(mut b: Browser, view: u64, result: u64) needs { Nativ
     b.tell_callbacks()
 }
 
-priv fn Browser.close_hints(mut b: Browser) needs { Native } {
+pub fn Browser.close_hints(mut b: Browser) needs { Native } {
     if b.hint_layer == 0 { return }
     Gtk.overlay_remove(b.w.overlay, b.hint_layer)
     b.hint_layer = 0
@@ -1080,13 +1176,19 @@ priv fn Browser.bookmark(mut b: Browser) needs { Native, Machine } {
     let t = b.tabs[b.front]
     if !artery.address.is_web(t.url) { return }
     let page = artery.store.Page { url: t.url.clone(), title: if t.title.is_empty() { t.url.clone() } else { t.title.clone() } }
+    b.read_bookmarks()
     let before = b.bookmarks.len()
     b.bookmarks.retain { p => p.url != page.url }
     let removed = b.bookmarks.len() < before
     if !removed { b.bookmarks.push(move page) }
-    artery.store.save("${b.folders.data}/bookmarks", artery.store.encode_pages(b.bookmarks))
+    b.save_bookmarks()
     b.toast(if removed { "Bookmark removed" } else { "Bookmarked" })
 }
+
+/// Another window, such as an InCap one, may have changed the file since it was read.
+pub fn Browser.read_bookmarks(mut b: Browser) needs { Machine } { b.bookmarks = artery.store.decode_pages(artery.store.load("${b.folders.data}/bookmarks")) }
+
+pub fn Browser.save_bookmarks(b: Browser) needs { Machine } { artery.store.save("${b.folders.data}/bookmarks", artery.store.encode_pages(b.bookmarks)) }
 
 priv fn Browser.toggle_blocking(mut b: Browser) needs { Native, Machine } {
     let url = b.tabs[b.front].url.clone()
@@ -1110,11 +1212,11 @@ priv fn Browser.toggle_blocking(mut b: Browser) needs { Native, Machine } {
     b.load_filters()
 }
 
-/// Private windows are separate processes, so nothing can leak between the two.
+/// InCap windows are separate processes, so nothing can leak between the two.
 priv fn Browser.open_private(mut b: Browser) needs { Native, Machine } {
     try {
         let cmd = std.sys.command(std.sys.Process.self_path()?)
-        cmd.args.push("--private")
+        cmd.args.push("--incap")
         if !b.folders.profile.is_empty() { cmd.args.push("--profile"); cmd.args.push(b.folders.profile.clone()) }
         let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true, detached: true }
         let child = std.sys.spawn_io(cmd, options)?
@@ -1122,7 +1224,7 @@ priv fn Browser.open_private(mut b: Browser) needs { Native, Machine } {
             .Ok(_) => ()
             .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; child.abort() }
         }
-    } catch { std.sys.IoError { .. } => b.toast("The private window could not open") }
+    } catch { std.sys.IoError { .. } => b.toast("The InCap window could not open") }
 }
 
 // ---------------------------------------------------------------- downloads
@@ -1133,19 +1235,21 @@ priv fn Browser.download_at(b: Browser, handle: u64) -> Option<u64> {
 }
 
 priv fn Browser.name_download(mut b: Browser, handle: u64, name: str) needs { Native, Machine } {
+    b.read_downloads()
     std.sys.Fs.make_dir_all(b.folders.downloads) catch { _ => { b.toast("The Downloads folder is missing"); Web.download_cancel(handle); return } }
     let path = artery.store.free_name(b.folders.downloads, name)
     Web.download_set_destination(handle, c(path))
     b.toast("Downloading ${file_name(path)}")
-    b.downloads.push(Download { handle, path: move path, shown: 0, done: false })
+    b.downloads.push(Download { handle, path: move path, shown: 0, done: false, at: clock_seconds() })
 }
 
-priv fn Browser.end_download(mut b: Browser, handle: u64, failed: bool) needs { Native } {
+priv fn Browser.end_download(mut b: Browser, handle: u64, failed: bool) needs { Native, Machine } {
     let i = match b.download_at(handle) { .Some(i) => i, .None => return }
     // WebKit reports a failed download as finished too.
     if b.downloads[i].done { return }
     let name = file_name(b.downloads[i].path)
-    if failed { b.downloads.retain { d => d.handle != handle } } else { b.downloads[i].done = true; b.downloads[i].handle = 0 }
+    if failed { b.downloads.retain { d => d.handle != handle } } else { b.downloads[i].done = true; b.downloads[i].handle = 0; b.save_downloads() }
+    if b.panel == .Downloads { let query = entry_text(b.w.panel_entry); b.list(.Downloads, query) }
     b.toast(if failed { "$name could not be downloaded" } else { "Saved $name to Downloads" })
     GLib.unref(handle)
 }
@@ -1161,16 +1265,30 @@ pub fn Browser.handle(mut b: Browser, move event: Event) needs { Native, Machine
         .RowChosen { row, .. } => if row >= 0 { b.choose(row.to_u64()) }
         .PanelMove { down } => {
             let n = b.items.len()
-            if n > 0 { b.chosen = if down { (b.chosen + 1) % n } else { (b.chosen + n - 1) % n }; b.w.select_row(b.chosen) }
+            if n == 0 { return }
+            let step = if down { 1 } else { n - 1 }
+            b.chosen = (b.chosen + step) % n
+            if b.items[b.chosen].choice is .Day { b.chosen = (b.chosen + step) % n }
+            b.w.select_row(b.chosen)
         }
         .Escape => b.escape()
         .FocusMoved => b.focus_moved()
         .HintsFound { view, result } => b.show_hints(view, result)
         .HintKey { letter, behind } => b.type_hint(letter, behind)
         .HintsLeft => b.close_hints()
-        .Loaded { view, stage } => if b.tab_with_view(view) is .Some(at) {
-            if stage == 0 { b.close_hints() }
-            if stage == 3 { b.cool_down() }
+        .Asked { view, request } => b.asked(view, request)
+        .StateAsked { query } => b.state_asked(query)
+        .DataCleared { manager, result } => {
+            let cleared = Web.data_clear_finish(manager, result, 0) != 0
+            GLib.unref(result)
+            b.toast(if cleared { "Cleared" } else { "Some data could not be cleared" })
+        }
+        .PanelRemove => b.remove_line()
+        .Loaded { view, stage, url } => {
+            if stage == 2 { b.arrived(view, url) }
+            if b.tab_with_view(view) is .Some(at) {
+            if stage == 0 { b.close_hints(); b.tabs[at].leaving = true }
+            if stage == 3 { b.cool_down(); b.tabs[at].leaving = false }
             // A link on an error page leads back to real pages.
             if stage == 0 {
                 if b.tabs[at].explaining { b.tabs[at].explaining = false } else {
@@ -1180,6 +1298,7 @@ pub fn Browser.handle(mut b: Browser, move event: Event) needs { Native, Machine
             }
             if at == b.front { b.tell_callbacks() }
             b.view_changed(at)
+            }
         }
         .ViewChanged { view } => {
             if b.tab_with_view(view) is .Some(at) { b.view_changed(at) } else if view == b.peek.view { b.show_peek_title() }
@@ -1197,6 +1316,8 @@ pub fn Browser.handle(mut b: Browser, move event: Event) needs { Native, Machine
         .Popup { view, opener } => {
             let at = match b.tab_with_view(opener) { .Some(i) => i + 1, .None => b.tabs.len() }
             b.adopt(view)
+            // A page may write into its new window without ever loading anything there.
+            Gtk.set_opacity(view, 1.0)
             b.insert_tab(at, "", "")
             b.tabs[at].view = view
             b.tabs[at].linked = true
@@ -1270,7 +1391,10 @@ pub fn Browser.handle(mut b: Browser, move event: Event) needs { Native, Machine
             GLib.unref(file)
         }
         .Tick => {
-             b.sleep_unused(); if b.tabs_changed { b.save_tabs() } }
+            for i in 0..b.tabs.len() { b.record(i, true) }
+            b.sleep_unused()
+            if b.tabs_changed { b.save_tabs() }
+        }
         .RunOver => {
             Gtk.label_set_text(b.w.hint, c"Space to run again   ·   Esc to leave")
             if !b.private { artery.store.save("${b.folders.data}/best-run", "${best_of(b.track)}\n") }
@@ -1282,6 +1406,7 @@ pub fn Browser.handle(mut b: Browser, move event: Event) needs { Native, Machine
 
 priv fn Browser.pressed(mut b: Browser, widget: u64) needs { Native, Machine } {
     let w = b.w
+    if b.pressed_ask(widget) { return }
     if b.peek.view != 0 {
         if widget == b.peek.keep { b.keep_peek(); return }
         if widget == b.peek.close { b.close_peek(); return }
@@ -1325,7 +1450,7 @@ priv fn Browser.edited(mut b: Browser, entry: u64) needs { Native, Machine } {
     if (entry == b.w.search || entry == b.w.address) && !entry_text(entry).is_empty() { b.wake_chip(); b.warm_up() }
     if entry == b.w.find_entry { b.find_text(); return }
     let text = entry_text(entry)
-    if entry == b.w.panel_entry { b.suggest(.Palette, text); return }
+    if entry == b.w.panel_entry { if b.panel == .Palette || b.panel == .Closed { b.suggest(.Palette, text) } else { let mode = b.panel; b.list(mode, text) }; return }
     if entry == b.w.search {
         if text.trim().is_empty() || b.playing { b.close_panel() } else { b.suggest(.Start, text) }
         return
@@ -1345,6 +1470,7 @@ priv fn Browser.escape(mut b: Browser) needs { Native, Machine } {
         let _ = Gtk.grab_focus(if view != 0 { view } else { b.w.search })
         return
     }
+    if b.current_ask().is_some() { b.answer_ask(false, false); return }
     if b.peek.view != 0 { b.close_peek(); return }
     if b.tabs[b.front].loading { b.run(.Stop) }
 }

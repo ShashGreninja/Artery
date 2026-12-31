@@ -1,0 +1,187 @@
+/// Asking you before a website may use the camera, your location and the like.
+///
+/// Rules that keep this honest: the name shown is the site that asked, never one it is about to
+/// go to; a question goes away with its page; and a click that was already on its way when the
+/// question appeared does not answer it.
+namespace artery
+
+/// A question from a page. `things` is empty for one that only concerns two sites sharing cookies.
+pub struct Ask { view: u64, request: u64, origin: str, things: Vec<str>, text: str }
+
+/// The question on screen; `root` is 0 until the first one.
+@derive(Copy)
+pub struct AskBox { root: u64, site: u64, what: u64, allow: u64, block: u64, later: u64 }
+
+pub const NO_ASK_BOX: AskBox = AskBox { root: 0, site: 0, what: 0, allow: 0, block: 0, later: 0 }
+
+/// Clicks this soon after a question appears are not meant for it, in nanoseconds.
+priv const TOO_SOON: u64 = 600000000
+
+priv fn is_kind(request: u64, kind: u64) -> bool needs { GLib } { GLib.is_a(request, kind) != 0 }
+
+/// Where the page in `view` really comes from.
+priv fn Browser.origin_of(b: Browser, view: u64) -> str {
+    if b.peek.view == view { return b.peek_origin.clone() }
+    if b.tab_with_view(view) is .Some(at) { return b.tabs[at].origin.clone() }
+    ""
+}
+
+pub fn Browser.asked(mut b: Browser, view: u64, request: u64) needs { Native, Machine } {
+    let origin = b.origin_of(view)
+    let things: Vec<str> = []
+    let text = ""
+    if is_kind(request, Web.media_request_type()) {
+        if Web.media_wants_screen(request) != 0 { things.push(artery.permissions.SCREEN.clone()) } else {
+            if Web.media_wants_video(request) != 0 { things.push(artery.permissions.CAMERA.clone()) }
+            if Web.media_wants_audio(request) != 0 { things.push(artery.permissions.MICROPHONE.clone()) }
+        }
+    } else if is_kind(request, Web.location_request_type()) { things.push(artery.permissions.LOCATION.clone())
+    } else if is_kind(request, Web.notification_request_type()) { things.push(artery.permissions.NOTIFICATIONS.clone())
+    } else if is_kind(request, Web.clipboard_request_type()) { things.push(artery.permissions.CLIPBOARD.clone())
+    } else if is_kind(request, Web.pointer_request_type()) { things.push(artery.permissions.POINTER.clone())
+    } else if is_kind(request, Web.devices_request_type()) {
+        // The names of your cameras and microphones are only for sites that may use one.
+        let known = b.settings.answers
+        let trusted = artery.permissions.answer(known, origin, ["camera"]) == .Some(true) || artery.permissions.answer(known, origin, ["microphone"]) == .Some(true)
+        settle(request, trusted)
+        return
+    } else if is_kind(request, Web.data_request_type()) {
+        text = "wants ${artery.address.site("https://${text_of(Web.data_request_asker(request))}/")} to use its cookies here, often to sign you in"
+    }
+    if origin.is_empty() || things.is_empty() && text.is_empty() { settle(request, false); return }
+    if artery.permissions.lasts(things) { if artery.permissions.answer(b.settings.answers, origin, things) is .Some(allow) { settle(request, allow); return } }
+    if text.is_empty() { text = "wants to ${artery.permissions.describe(things)}" }
+    // A page that was told "not now" may not keep asking until it is opened again.
+    for d in b.dismissed { if d == "$view $text" { settle(request, false); return } }
+    b.asks.push(Ask { view, request, origin, things: move things, text: move text })
+    b.show_ask()
+}
+
+/// Answers a request and lets go of it.
+priv fn settle(request: u64, allow: bool) needs { Native } {
+    if allow { Web.permission_allow(request) } else { Web.permission_deny(request) }
+    GLib.unref(request)
+}
+
+/// The first open question from the page you are looking at.
+pub fn Browser.current_ask(b: Browser) -> Option<u64> {
+    let view = if b.peek.view != 0 { b.peek.view } else { b.tabs[b.front].view }
+    if view == 0 { return .None }
+    for i in 0..b.asks.len() { if b.asks[i].view == view { return .Some(i) } }
+    .None
+}
+
+/// Shows the question for the page in front, or none.
+priv fn Browser.show_ask(mut b: Browser) needs { Native, Machine } {
+    let i = match b.current_ask() {
+        .Some(i) => i
+        .None => { if b.ask_box.root != 0 { Gtk.set_visible(b.ask_box.root, 0) }; b.ask_shown = 0; b.tell_callbacks(); return }
+    }
+    if b.ask_box.root == 0 { b.ask_box = b.w.new_ask_box(b.mailbox) }
+    let a = b.asks[i]
+    if b.ask_shown != a.request {
+        b.ask_shown = a.request
+        b.ask_since = std.sys.Clock.now()
+        Gtk.label_set_text(b.ask_box.site, c(artery.address.site(a.origin)))
+        Gtk.label_set_text(b.ask_box.what, c("${a.text}${if a.origin.starts_with("http://") { ". This connection is not private." } else { "" }}"))
+        // Above a page floating over the tab, too.
+        Gtk.overlay_remove(b.w.overlay, GLib.ref(b.ask_box.root))
+        Gtk.overlay_add(b.w.overlay, b.ask_box.root)
+        GLib.unref(b.ask_box.root)
+    }
+    Gtk.set_visible(b.ask_box.root, if b.panel == .Closed { 1 } else { 0 })
+    b.tell_callbacks()
+}
+
+/// Answers the question on screen. `keep` remembers the answer for this site.
+pub fn Browser.answer_ask(mut b: Browser, allow: bool, keep: bool) needs { Native, Machine } {
+    let i = match b.current_ask() { .Some(i) => i, .None => return }
+    let a = b.asks.remove(i) catch { std.NotFound { .. } => return }
+    settle(a.request, allow)
+    if keep && artery.permissions.lasts(a.things) && !a.things.is_empty() {
+        for t in a.things { artery.permissions.remember(mut b.settings.answers, a.origin, t, allow) }
+        b.save_settings()
+    }
+    if !allow { b.dismissed.push("${a.view} ${a.text}") }
+    b.show_ask()
+}
+
+/// The answer buttons. Returns whether `widget` was one.
+pub fn Browser.pressed_ask(mut b: Browser, widget: u64) -> bool needs { Native, Machine } {
+    let x = b.ask_box
+    if x.root == 0 || widget != x.allow && widget != x.block && widget != x.later { return false }
+    if std.sys.Clock.now() - b.ask_since < TOO_SOON { return true }
+    b.answer_ask(widget == x.allow, widget != x.later)
+    let view = b.tabs[b.front].view
+    if view != 0 && b.peek.view == 0 { let _ = Gtk.grab_focus(view) }
+    true
+}
+
+/// Refuses everything `view` still asks, because its page is gone.
+pub fn Browser.drop_asks(mut b: Browser, view: u64) needs { Native, Machine } {
+    let gone = false
+    for a in b.asks { if a.view == view { settle(a.request, false); gone = true } }
+    b.asks.retain { a => a.view != view }
+    b.dismissed.retain { d => !d.starts_with("$view ") }
+    if gone { b.show_ask() }
+}
+
+/// Tells a page how its question would be answered, without asking it.
+pub fn Browser.state_asked(b: Browser, query: u64) needs { Native } {
+    let name = text_of(Web.query_name(query))
+    let origin = artery.permissions.origin(take_text(Web.origin_text(Web.query_origin(query))))
+    let thing = match name { "geolocation" => "location", "clipboard-read" => "clipboard", "display-capture" => "screen", _ => name.clone() }
+    // 0 allowed, 1 refused, 2 will be asked.
+    let state = match artery.permissions.answer(b.settings.answers, origin, [thing]) { .Some(true) => 0, .Some(false) => 1, .None => 2 }
+    Web.query_finish(query, state)
+    Web.query_unref(query)
+}
+
+/// Sites read whether they may notify you before they ask, so WebKit needs the answers up front.
+pub fn Browser.share_notifiers(b: Browser) needs { Native } {
+    let allowed: u64 = 0
+    let refused: u64 = 0
+    for a in b.settings.answers {
+        if a.thing != artery.permissions.NOTIFICATIONS { continue }
+        let o = Web.origin_new(c(a.origin))
+        if a.allow { allowed = GLib.chain_add(allowed, o) } else { refused = GLib.chain_add(refused, o) }
+    }
+    Web.context_set_notifiers(Web.context(), allowed, refused)
+    GLib.chain_free(allowed)
+    GLib.chain_free(refused)
+}
+
+priv fn Window.new_ask_box(w: Window, mailbox: u64) -> AskBox needs { Native } {
+    let root = Gtk.box_new(1, 12)
+    Gtk.add_class(root, c"panel")
+    Gtk.add_class(root, c"ask")
+    Gtk.set_align(root, 1)
+    Gtk.set_align_down(root, 1)
+    Gtk.set_margin_top(root, 8)
+    Gtk.set_margin_start(root, 70)
+    let words = Gtk.box_new(1, 3)
+    let site = Gtk.label_new(c"")
+    Gtk.add_class(site, c"site")
+    let what = Gtk.label_new(c"")
+    Gtk.add_class(what, c"what")
+    for l in [site, what] { Gtk.label_set_xalign(l, 0.0); Gtk.label_set_wrap(l, 1); Gtk.label_set_max_width_chars(l, 46); Gtk.box_append(words, l) }
+    let row = Gtk.box_new(0, 8)
+    let allow = ask_button(c"Allow", mailbox)
+    let block = ask_button(c"Block", mailbox)
+    let later = ask_button(c"Not now", mailbox)
+    Gtk.add_class(later, c"later")
+    for x in [allow, block, later] { Gtk.box_append(row, x) }
+    Gtk.box_append(root, words)
+    Gtk.box_append(root, row)
+    Gtk.overlay_add(w.overlay, root)
+    AskBox { root, site, what, allow, block, later }
+}
+
+priv fn ask_button(name: std.ffi.CStr, mailbox: u64) -> u64 needs { Native } {
+    let x = Gtk.button_new()
+    Gtk.button_set_child(x, Gtk.label_new(name))
+    // Clicking must not take the keyboard from the page: a stray Space should answer nothing.
+    Gtk.set_focus_on_click(x, 0)
+    let _ = GLib.connect(x, c"clicked", Calls.pressed().raw(), mailbox, 0, 0)
+    x
+}

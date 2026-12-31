@@ -31,6 +31,8 @@ pub struct Window {
     panel: u64
     panel_entry: u64
     panel_list: u64
+    /// The keys a list understands, under it.
+    panel_keys: u64
     find: u64
     find_entry: u64
     find_count: u64
@@ -89,6 +91,13 @@ pub fn Window.open(mailbox: u64, private: bool) -> Window needs { Native } {
     Gtk.scrolled_set_child(scroller, tabs)
     Gtk.set_expand(scroller, 1)
     let new_tab = icon_button(c"list-add-symbolic", c"New tab (Ctrl+T)", mailbox)
+    if private {
+        let badge = Gtk.label_new(c"InCap")
+        Gtk.add_class(badge, c"badge")
+        Gtk.set_align_down(badge, CENTER)
+        Gtk.set_tooltip(badge, c"In Capillary: this window forgets everything when it closes")
+        Gtk.box_append(bar, badge)
+    }
     for w in [back, reload, address, scroller, new_tab, Gtk.window_controls_new(1)] { Gtk.box_append(bar, w) }
     let handle = Gtk.window_handle_new()
     Gtk.window_handle_set_child(handle, bar)
@@ -125,6 +134,11 @@ pub fn Window.open(mailbox: u64, private: bool) -> Window needs { Native } {
     Gtk.scrolled_set_max_height(list_scroller, 380)
     Gtk.scrolled_set_child(list_scroller, panel_list)
     Gtk.box_append(panel, list_scroller)
+    let panel_keys = Gtk.label_new(c"")
+    Gtk.add_class(panel_keys, c"keys")
+    Gtk.label_set_xalign(panel_keys, 0.0)
+    Gtk.set_visible(panel_keys, 0)
+    Gtk.box_append(panel, panel_keys)
     Gtk.overlay_add(overlay, panel)
 
     let find = Gtk.box_new(0, 2)
@@ -171,13 +185,13 @@ pub fn Window.open(mailbox: u64, private: bool) -> Window needs { Native } {
     let _ = GLib.connect(window, c"notify::focus-widget", Calls.focus().raw(), mailbox, 0, 0)
 
     Window {
-        window, back, reload, address, tabs, new_tab, overlay, stack, start, search, hint, track, pulse, panel, panel_entry, panel_list
+        window, back, reload, address, tabs, new_tab, overlay, stack, start, search, hint, track, pulse, panel, panel_entry, panel_list, panel_keys
         find, find_entry, find_count, find_up, find_down, find_close, toast, css, first_css
     }
 }
 
 pub fn idle_hint(private: bool) -> str {
-    if private { "Private window. Nothing you do here is saved." } else { "Ctrl+K for commands   ·   Space to run" }
+    if private { "History, cookies and logins vanish when this window closes. Downloads and bookmarks stay." } else { "Ctrl+K for commands   ·   Space to run" }
 }
 
 priv fn start_page(search: u64, hint: u64, track: u64, mailbox: u64) -> u64 needs { Native } {
@@ -325,6 +339,17 @@ pub fn Window.add_row(w: Window, name: str, detail: str) needs { Native } {
     Gtk.list_append(w.panel_list, row)
 }
 
+/// A line that only names the day of the ones below it.
+pub fn Window.add_day(w: Window, name: str) needs { Native } {
+    let label = Gtk.label_new(c(name))
+    Gtk.label_set_xalign(label, 0.0)
+    Gtk.list_append(w.panel_list, label)
+    let row = Gtk.get_parent(label)
+    Gtk.add_class(row, c"day")
+    Gtk.row_set_selectable(row, 0)
+    Gtk.row_set_activatable(row, 0)
+}
+
 /// Highlights a row and scrolls it into view.
 pub fn Window.select_row(w: Window, index: u64) needs { Native } {
     let row = Gtk.list_row_at(w.panel_list, index.to_i32())
@@ -335,7 +360,7 @@ pub fn Window.select_row(w: Window, index: u64) needs { Native } {
 
 /// Puts the panel under the box being typed in, or in the middle for the command palette.
 pub fn Window.place_panel(w: Window, mode: PanelMode) needs { Native } {
-    let palette = mode == .Palette
+    let palette = mode != .Address
     if mode == .Start {
         let corner = Point { x: 0.0, y: 0.0 }
         let _ = Gtk.compute_point(w.search, w.stack, Point { x: 0.0, y: 0.0 }, mut corner)

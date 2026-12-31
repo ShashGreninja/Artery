@@ -9,7 +9,8 @@ Artery, a small and fast web browser
 
 Usage: artery [OPTIONS] [ADDRESS...]
 
-  --private        open a window that saves nothing
+  --incap          open an InCap (private) window, which keeps no history
+  --private        the same as --incap
   --profile DIR    keep all data in DIR, apart from the usual profile
   --version        print the version
   --help           print this help
@@ -23,7 +24,7 @@ priv fn read_options(args: Vec<str>) -> Options {
     while i < args.len() {
         let a = args[i].clone()
         i += 1
-        if a == "--private" { o.private = true; continue }
+        if a == "--incap" || a == "--private" { o.private = true; continue }
         if a == "--profile" && i < args.len() { o.profile = args[i].clone(); i += 1; continue }
         if a.starts_with("-") { o.bad = move a; continue }
         o.urls.push(artery.address.resolve(a, artery.address.engines()[0]))

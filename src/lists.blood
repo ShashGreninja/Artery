@@ -1,0 +1,209 @@
+/// The lists you can open: history, bookmarks, downloads, site permissions and clearing data.
+/// They share the command palette's panel, and nothing here runs until one is opened.
+namespace artery
+
+/// How many lines a list shows. Typing finds the rest.
+priv const LONGEST: u64 = 150
+
+/// What WebKit keeps, as bits of `WebKitWebsiteDataTypes`. Traces are what a visit leaves behind:
+/// caches, and the lists of sites that asked for encryption or tracked you.
+priv const TRACES: u32 = 1 | 2 | 4 | 256 | 512
+/// Cookies, and everything sites store, which is what keeps you signed in.
+priv const LOGINS: u32 = 8 | 16 | 32 | 64 | 128 | 1024 | 2048
+
+@derive(Copy, Eq)
+pub enum Sweep { Hour, Today, Everything, Logins }
+
+/// The time now, in seconds since 1970.
+pub fn clock_seconds() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns / 1000000000, 0).to_u64() }
+
+priv fn civil(at: u64) -> std.time.DateTime needs { std.sys.Clock } {
+    let t = std.time.Timestamp { ns: at.to_i64() * 1000000000 }
+    std.time.local(t) catch { std.sys.IoError { .. } => std.time.utc(t) }
+}
+
+/// The day of a visit as a heading: "Today", "Yesterday" or "Monday 7 December 2026".
+priv fn day_name(at: u64, now: u64) -> str needs { std.sys.Clock } {
+    if at == 0 { return "Earlier" }
+    let then = civil(at)
+    let days = std.time.days_from_civil(civil(now).date) - std.time.days_from_civil(then.date)
+    if days == 0 { return "Today" }
+    if days == 1 { return "Yesterday" }
+    let day = std.time.format_civil(then, "%e").trim().clone()
+    let name = std.time.format_civil(then, "%A")
+    "$name $day ${std.time.format_civil(then, "%B %Y")}"
+}
+
+priv fn time_of(at: u64) -> str needs { std.sys.Clock } { if at == 0 { "" } else { std.time.format_civil(civil(at), "%H:%M") } }
+
+/// Opens a list, or closes it if it is the one already open.
+pub fn Browser.open_list(mut b: Browser, mode: PanelMode) needs { Native, Machine } {
+    if b.panel == mode { b.close_panel(); return }
+    b.close_find()
+    b.close_hints()
+    set_entry(b.mailbox, b.w.panel_entry, "")
+    b.list(mode, "")
+    let _ = Gtk.grab_focus(b.w.panel_entry)
+}
+
+/// Fills the panel with the lines of a list that match `query`.
+pub fn Browser.list(mut b: Browser, mode: PanelMode, query: str) needs { Native, Machine } {
+    let q = std.text.ascii_lower_str(query.trim())
+    b.items = []
+    match mode {
+        .History => b.list_history(q)
+        .Bookmarks => {
+            let pages = if q.is_empty() { b.bookmarks.clone() } else { artery.store.matching(b.bookmarks, q, LONGEST) }
+            for p in pages { b.items.push(Item { name: p.title.clone(), detail: artery.address.site(p.url), choice: .Go { url: p.url.clone() } }) }
+        }
+        .Downloads => b.list_downloads(q)
+        .Answers => for a in b.settings.answers {
+            let site = artery.address.site(a.origin)
+            if !q.is_empty() && !site.contains(q) && !a.thing.contains(q) { continue }
+            b.items.push(Item { name: "$site can${if a.allow { "" } else { "not" }} ${artery.permissions.describe([a.thing.clone()])}", detail: if a.allow { "Allowed" } else { "Blocked" }, choice: .Change { origin: a.origin.clone(), thing: a.thing.clone(), allow: !a.allow } })
+        }
+        .Clearing => b.list_sweeps()
+        _ => ()
+    }
+    let (empty, keys) = match mode {
+        .History => ("Nothing here yet", "Enter opens   ·   Del forgets a page   ·   Ctrl+Shift+Del clears more")
+        .Bookmarks => ("No bookmarks yet. Ctrl+D adds the page you are on.", "Enter opens   ·   Del removes")
+        .Downloads => ("No downloads yet", "Enter opens   ·   Del takes it off this list and keeps the file")
+        .Answers => ("No site has asked for anything yet", "Enter switches   ·   Del forgets, so the site has to ask again")
+        _ => ("", "Enter chooses   ·   Esc closes")
+    }
+    if b.items.is_empty() { b.items.push(Item { name: if q.is_empty() { empty } else { "Nothing matches" }, detail: "", choice: .Nothing }) }
+    b.fill_panel(mode, keys)
+}
+
+priv fn Browser.list_history(mut b: Browser, q: str) needs { Native, Machine } {
+    b.read_history()
+    let pages = if q.is_empty() { b.history.clone() } else { artery.store.matching(b.history, q, LONGEST) }
+    pages.sort_by { x, y => y.at.cmp(x.at) }
+    let now = clock_seconds()
+    let day = ""
+    let shown: u64 = 0
+    for p in pages {
+        if shown == LONGEST { break }
+        shown += 1
+        let name = day_name(p.at, now)
+        if name != day { b.items.push(Item { name: name.clone(), detail: "", choice: .Day }); day = move name }
+        let time = time_of(p.at)
+        let site = artery.address.site(p.url)
+        b.items.push(Item { name: p.title.clone(), detail: if time.is_empty() { move site } else { "$site   $time" }, choice: .Go { url: p.url.clone() } })
+    }
+}
+
+priv fn Browser.list_downloads(mut b: Browser, q: str) needs { Native, Machine } {
+    b.read_downloads()
+    let i = b.downloads.len()
+    while i > 0 {
+        i -= 1
+        let d = b.downloads[i]
+        let name = file_name(d.path)
+        if !std.text.ascii_lower_str(name).contains(q) { continue }
+        let there = std.sys.Fs.exists(d.path) catch { _ => false }
+        let state = if !d.done { "${d.shown * 10}%" } else if there { "${day_name(d.at, clock_seconds())}   ${time_of(d.at)}" } else { "Moved or deleted" }
+        b.items.push(Item { name, detail: state, choice: if d.done && there { .OpenFile { path: d.path.clone() } } else { .Nothing } })
+    }
+    if !b.items.is_empty() && q.is_empty() { b.items.push(Item { name: "Open the Downloads folder", detail: "", choice: .OpenFile { path: b.folders.downloads.clone() } }) }
+}
+
+/// Earlier downloads, from the last time Artery ran.
+pub fn Browser.read_downloads(mut b: Browser) needs { Machine } {
+    if b.downloads_ready || b.private { return }
+    b.downloads_ready = true
+    let old = [Download { handle: 0, path: p.url.clone(), shown: 0, done: true, at: p.at } for p in artery.store.decode_pages(artery.store.load("${b.folders.data}/downloads"))]
+    for d in b.downloads { if !d.done { old.push(d.clone()) } }
+    b.downloads = old
+}
+
+pub fn Browser.save_downloads(mut b: Browser) needs { Machine } {
+    if b.private { return }
+    let pages = [artery.store.Page { url: d.path.clone(), title: file_name(d.path), at: d.at } for d in b.downloads if d.done]
+    artery.store.save("${b.folders.data}/downloads", artery.store.encode_pages(pages))
+}
+
+/// Removes the chosen line from the list that is open.
+pub fn Browser.remove_line(mut b: Browser) needs { Native, Machine } {
+    if b.chosen >= b.items.len() { return }
+    let chosen = b.chosen
+    let mode = b.panel
+    match b.items[chosen].choice.clone() {
+        .Go { url } => {
+            if mode == .History { b.forget_page(url) }
+            if mode == .Bookmarks { b.read_bookmarks(); b.bookmarks = artery.store.without(b.bookmarks, url); b.save_bookmarks() }
+        }
+        .Change { origin, thing, .. } => {
+            b.settings.answers.retain { a => a.origin != origin || a.thing != thing }
+            b.save_settings()
+        }
+        .OpenFile { path } => { if path == b.folders.downloads { return }; b.downloads.retain { d => d.path != path }; b.save_downloads() }
+        .Nothing => {
+            // A file that is gone: find it by its name.
+            let name = b.items[chosen].name.clone()
+            if mode != .Downloads { return }
+            b.downloads.retain { d => !d.done || file_name(d.path) != name }
+            b.save_downloads()
+        }
+        _ => return
+    }
+    let query = entry_text(b.w.panel_entry)
+    b.list(mode, query)
+    // Stay where the line was, so that several can go one after another.
+    b.chosen = std.num.min(chosen, b.items.len() - 1)
+    if b.items[b.chosen].choice is .Day { if b.chosen + 1 < b.items.len() { b.chosen += 1 } else if b.chosen > 0 { b.chosen -= 1 } }
+    b.w.select_row(b.chosen)
+}
+
+/// Takes every visit to `url` out of the history file.
+priv fn Browser.forget_page(mut b: Browser, url: str) needs { Machine } {
+    let path = "${b.folders.data}/history"
+    artery.store.save(path, artery.store.encode_pages(artery.store.without(artery.store.decode_pages(artery.store.load(path)), url)))
+    b.history = artery.store.without(b.history, url)
+    b.closed = artery.store.without(b.closed, url)
+}
+
+// ---------------------------------------------------------------- clearing
+
+priv fn Browser.list_sweeps(mut b: Browser) {
+    if b.sweep is .Some(s) {
+        b.items.push(Item { name: "Keep it", detail: "", choice: .Do { command: .ClearData } })
+        b.items.push(Item { name: "Yes, ${sweep_name(s)}", detail: "This cannot be undone", choice: .Clear { sweep: s, sure: true } })
+        return
+    }
+    let all: Vec<(Sweep, str)> = [(.Hour, "Pages, downloads list and cache"), (.Today, "Pages, downloads list and cache"), (.Everything, "Logins, bookmarks and files stay"), (.Logins, "Signs you out of every site")]
+    for (s, detail) in all {
+        let name = sweep_name(s)
+        b.items.push(Item { name: "${std.text.ascii_upper_str(name[0..1].clone())}${name[1..name.len()]}", detail: detail.clone(), choice: .Clear { sweep: s, sure: false } })
+    }
+}
+
+priv fn sweep_name(s: Sweep) -> str {
+    match s {
+        .Hour => "clear the last hour", .Today => "clear today"
+        .Everything => "clear all history and cache", .Logins => "clear cookies and site data"
+    }
+}
+
+pub fn Browser.clear(mut b: Browser, sweep: Sweep) needs { Native, Machine } {
+    let now = clock_seconds()
+    let span: u64 = match sweep {
+        .Hour => 3600
+        .Today => { let t = civil(now).time; t.hour.to_u64() * 3600 + t.minute.to_u64() * 60 + t.second.to_u64() + 1 }
+        .Everything | .Logins => 0
+    }
+    if sweep != .Logins {
+        let since = if span == 0 { 0 } else { now - span }
+        let path = "${b.folders.data}/history"
+        artery.store.save(path, artery.store.encode_pages(artery.store.before(artery.store.decode_pages(artery.store.load(path)), since)))
+        b.history = artery.store.before(b.history, since)
+        b.read_downloads()
+        b.downloads.retain { d => !d.done || since != 0 && d.at < since }
+        b.save_downloads()
+        b.closed = []
+    }
+    b.start_web()
+    // WebKit counts in microseconds, and 0 means all of it.
+    Web.data_clear(Web.session_data(b.session), if sweep == .Logins { LOGINS } else { TRACES }, span.to_i64() * 1000000, 0, Calls.data_cleared().raw(), b.mailbox)
+}

@@ -16,12 +16,16 @@ pub struct Theme {
     pub on_pulse: str
 }
 
+pub const INCAP: str = "InCap"
+
 pub fn all() -> Vec<Theme> {
     let themes: Vec<Theme> = [
         Theme { name: "Arterial", dark: true, ground: "#16090b", raised: "#210d10", field: "#31151a", line: "#4a2027", text: "#f4e9e4", quiet: "#b9979a", pulse: "#e5273b", on_pulse: "#ffffff" },
         Theme { name: "Venous", dark: true, ground: "#100a14", raised: "#1a1020", field: "#291a31", line: "#40294b", text: "#efe6ee", quiet: "#a994ae", pulse: "#a83258", on_pulse: "#ffffff" },
         Theme { name: "Plasma", dark: false, ground: "#faf4e8", raised: "#f3e8d2", field: "#fffaf0", line: "#dcc9a4", text: "#2e1613", quiet: "#75584c", pulse: "#b3202f", on_pulse: "#ffffff" },
         Theme { name: "Clot", dark: true, ground: "#080506", raised: "#0e090a", field: "#1a1113", line: "#2c1d20", text: "#ddd0cd", quiet: "#917c7c", pulse: "#8e1f2b", on_pulse: "#ffffff" },
+        // For InCap windows only. In the capillaries blood hands over its oxygen and loses its red.
+        Theme { name: INCAP, dark: true, ground: "#070a12", raised: "#0d1220", field: "#182036", line: "#28345a", text: "#e8ecf8", quiet: "#97a3c4", pulse: "#4565e6", on_pulse: "#ffffff" },
     ]
     themes
 }
@@ -107,6 +111,16 @@ entry.unsafe image.left { color: @pulse; }
 .peek-bar button:focus { border-color: @pulse; color: @text; outline: none; }
 .link-label { background: @pulse; color: @on_pulse; font: 700 11px monospace; padding: 1px 5px; border-radius: 4px; box-shadow: 0 1px 4px alpha(black, 0.45); animation: appear 90ms ease-out; }
 .toast { padding: 9px 16px; color: @text; }
+.badge { background: @pulse; color: @on_pulse; font-size: 11px; font-weight: 700; letter-spacing: 0.6px; padding: 2px 8px; border-radius: 9px; margin: 0 6px 0 2px; }
+.panel row.day { color: @quiet; font-size: 12px; padding: 12px 10px 4px 10px; }
+.panel row.day:hover { background: none; }
+.panel .keys { color: @quiet; font-size: 12px; padding: 8px 10px 3px 10px; }
+.ask { padding: 14px 14px 12px 16px; animation: appear 120ms ease-out; }
+.ask .site { font-weight: 700; color: @text; }
+.ask .what { color: @text; }
+.ask button { background: @field; color: @text; border: 1px solid @line; box-shadow: none; border-radius: 7px; min-height: 30px; padding: 0 14px; font-weight: normal; }
+.ask button:hover, .ask button:focus-visible { border-color: @pulse; outline: none; }
+.ask button.later { background: none; border-color: transparent; color: @quiet; }
 """
 
 /// What the first window needs from GTK's own theme, copied from GTK 4.24 so that nothing moves
