@@ -60,18 +60,23 @@ PAGES = {
     "/trackers": f"<title>Trackers</title>{SAY}<script>const go=(n,u)=>fetch(u,{{mode:'no-cors',cache:'no-store'}}).then(()=>say(n+' loaded'),()=>say(n+' blocked'));go('tracker','https://www.google-analytics.com/analytics.js');go('plain','https://www.wikipedia.org/robots.txt')</script>",
     "/theme": f"<title>Theme</title>{SAY}<script>const q=matchMedia('(prefers-color-scheme: dark)');say('dark '+q.matches);q.onchange=()=>say('dark '+q.matches)</script>",
     "/size": f"<title>Size</title>{SAY}<body style='margin:0'><div id=d style='height:300px;background:#888'>full</div><script>let l='';setInterval(()=>{{const n='size '+innerWidth+'x'+innerHeight+(document.fullscreenElement?' element':'');if(n!=l)say(l=n)}},100);d.onclick=()=>document.fullscreenElement?document.exitFullscreen():d.requestFullscreen()</script>",
+    "/plain": "<title>Plain</title><h1>Plain old page</h1>",
+    "/camera": f"<title>Camera</title>{SAY}<body style='margin:0'><button id=b style='width:100%;height:600px'>call</button><script>b.onclick=()=>navigator.mediaDevices.getUserMedia({{video:true,audio:true}}).then(s=>say('got '+s.getTracks().length),e=>say('refused '+e.name));navigator.permissions.query({{name:'camera'}}).then(p=>say('state '+p.state))</script>",
+    "/where": f"<title>Where</title>{SAY}<body style='margin:0'><button id=b style='width:100%;height:600px'>find</button><script>b.onclick=()=>navigator.geolocation.getCurrentPosition(()=>say('found'),e=>say('refused '+e.code))</script>",
+    "/keeps": f"<title>Keeps capillarymark</title>{SAY}<script>localStorage.x='capillarymark';document.cookie='c=capillarymark;max-age=9999';caches.open('capillarymark');indexedDB.open('capillarymark');say('kept '+localStorage.x)</script>",
     "/keys": f"<title>Keys</title>{SAY}<body><input id=i autofocus><script>i.oninput=()=>say('typed '+i.value);onkeydown=e=>{{if(e.key=='Escape')say('escape')}}</script>",
 }
 
 
 class Artery:
-    def __init__(self, *args, profile=None, settings=None):
+    def __init__(self, *args, profile=None, settings=None, env={}):
+        self.env = env
         self.profile = profile or tempfile.mkdtemp(prefix="artery-test-")
         if settings:
             os.makedirs(self.profile + "/data", exist_ok=True); open(self.profile + "/data/settings", "w").write(settings)
         self.start(*args)
     def start(self, *args):
-        env = {"PULSE_SINK": "artery_silent", "GTK_A11Y": "none"}
+        env = {"PULSE_SINK": "artery_silent", "GTK_A11Y": "none", **self.env}
         self.pid = testbed.ask(["run", [ARTERY, "--profile", self.profile, *args], env, os.getcwd()])
         started.append(self.pid); time.sleep(1.2)
     def key(self, *keys):
@@ -161,7 +166,7 @@ def test_cookies_last_but_not_in_private_windows():
     assert any("kept=yes" in h.get("Cookie", "") for _, h in seen), "the cookie was lost"
     a.quit()
     before = {n: a.saved(n) for n in ("history", "tabs", "settings", "bookmarks")}
-    seen.clear(); a.start("--private", BASE + "/one"); wait(lambda: said("one shown"), "the private page")
+    seen.clear(); a.start("--incap", BASE + "/one"); wait(lambda: said("one shown"), "the private page")
     assert not any("kept=yes" in h.get("Cookie", "") for _, h in seen), "a private window saw a saved cookie"
     a.quit(); assert before == {n: a.saved(n) for n in before}, "a private window saved something"
 
@@ -323,6 +328,78 @@ def test_unused_tabs_sleep_but_playing_ones_do_not():
     time.sleep(max(0, left + 92 - time.time())); seen.clear()
     wait(lambda: any(x.startswith("{") for x in says()), "the playing tab to still be awake")
     seen.clear(); a.key("ctrl+1"); wait(lambda: said("one shown"), "the unused tab to wake"); a.quit()
+
+
+FAKE = {"ARTERY_FAKE_CAMERA": "1"}   # never a real camera
+
+def test_a_site_must_ask_for_the_camera():
+    page = BASE.replace("127.0.0.1", "localhost") + "/camera"
+    a = Artery(page, env=FAKE); wait(lambda: said("state prompt"), "the page"); painted()
+    a.click(600, 400); time.sleep(0.8); assert not said("got") and not said("refused"), "it did not wait for an answer"
+    a.key("esc"); wait(lambda: said("refused NotAllowedError"), "Esc to refuse")
+    assert "camera" not in a.saved("settings"), "Not now was remembered"
+    seen.clear(); a.click(600, 400); wait(lambda: said("refused"), "a dismissed question to stay away")
+    a.key("ctrl+r"); wait(lambda: said("state prompt"), "the reload"); painted(); seen.clear()
+    a.click(600, 400); time.sleep(0.6); a.key("ctrl+k", "enter"); wait(lambda: said("got 2"), "the camera and microphone")
+    a.quit(); seen.clear(); a.start(page); wait(lambda: said("state granted"), "the answer to be kept"); painted()
+    a.click(600, 400); wait(lambda: said("got 2"), "no second question"); a.quit()
+    seen.clear(); a.start("--incap", page); wait(lambda: said("state prompt"), "InCap to ask afresh"); a.quit()
+
+def test_blocking_a_site_and_changing_your_mind():
+    page = BASE.replace("127.0.0.1", "localhost") + "/where"
+    a = Artery(page); wait(lambda: "/where" in paths(), "the page"); time.sleep(0.8)
+    a.click(600, 400); time.sleep(0.8); a.key("ctrl+k", "down", "enter"); wait(lambda: said("refused 1"), "Block")
+    assert "location no" in a.saved("settings"), a.saved("settings")
+    seen.clear(); a.click(600, 400); wait(lambda: said("refused 1"), "the site to stay blocked")
+    a.key("ctrl+k"); a.type("site perm"); a.key("enter"); time.sleep(0.2); a.key("delete"); time.sleep(0.2)
+    assert "location" not in a.saved("settings"), "the answer was not forgotten"; a.quit()
+
+def test_a_question_leaves_with_its_page():
+    a = Artery(BASE.replace("127.0.0.1", "localhost") + "/camera", env=FAKE); wait(lambda: said("state prompt"), "the page"); painted()
+    a.click(600, 400); time.sleep(0.8); a.open("/two"); wait(lambda: said("two shown"), "page two"); time.sleep(0.3)
+    a.click(150, 155); a.key("ctrl+k"); a.type("allow"); a.key("esc"); a.quit()
+    assert "camera" not in a.saved("settings"), "an old question was answered on a new page"
+
+def test_history_lists_forgets_and_clears():
+    a = Artery(BASE + "/one"); wait(lambda: said("one shown"), "page one"); a.open("/two"); wait(lambda: said("two shown"), "page two"); time.sleep(0.4)
+    a.key("ctrl+h"); a.type("page one"); a.key("delete"); time.sleep(0.2)
+    h = a.saved("history"); assert "Page one" not in h and "Page two" in h, h
+    a.key("esc"); a.open("/one"); time.sleep(0.8); seen.clear(); a.key("ctrl+h"); a.type("page two"); a.key("enter"); wait(lambda: said("two shown"), "a page from history"); time.sleep(0.4)
+    open(a.profile + "/data/history", "a").write("https://old.test/\tLong ago\t1000000\n")
+    a.key("ctrl+shift+delete", "enter"); time.sleep(0.2); assert "Page one" in a.saved("history"), "it cleared without asking"
+    a.key("down", "enter"); wait(lambda: "Page one" not in a.saved("history"), "the last hour to go")
+    assert "Long ago" in a.saved("history"), "it cleared too much"; a.quit()
+
+def test_clearing_cookies_signs_out():
+    a = Artery(BASE + "/cookie"); wait(lambda: "/cookie" in paths(), "the page"); time.sleep(0.8)
+    a.key("ctrl+shift+delete", "down", "down", "enter", "down", "enter"); time.sleep(0.8); seen.clear(); a.open("/one"); wait(lambda: said("one shown"), "page one")
+    assert any("kept=yes" in h.get("Cookie", "") for _, h in seen), "clearing history took the cookies too"
+    a.key("ctrl+shift+delete", "down", "down", "down", "enter", "down", "enter"); time.sleep(0.8); seen.clear(); a.open("/two"); wait(lambda: said("two shown"), "page two")
+    assert not any("kept=yes" in h.get("Cookie", "") for _, h in seen), "the cookie is still there"; a.quit()
+
+def test_bookmarks_and_downloads_lists():
+    a = Artery(BASE + "/one"); wait(lambda: said("one shown"), "page one"); painted(); a.key("ctrl+d"); a.open("/dl"); wait(lambda: "/dl" in paths(), "the page"); time.sleep(0.6)
+    seen.clear(); a.key("ctrl+shift+o", "enter"); wait(lambda: said("one shown"), "a bookmark to open")
+    a.key("ctrl+shift+o", "delete", "esc"); assert not a.saved("bookmarks"), a.saved("bookmarks")
+    a.open("/dl"); time.sleep(0.8); a.click(300, 200); wait(lambda: a.saved("downloads"), "the download to be listed"); a.quit()
+    a.start(); a.key("ctrl+shift+y", "delete", "esc"); a.quit()
+    assert not a.saved("downloads") and len(os.listdir(a.profile + "/downloads")) == 1, "the file must stay"
+
+def test_incap_leaves_nothing_behind():
+    # Everything a program can find by the usual names points into one empty folder.
+    home = tempfile.mkdtemp(prefix="artery-incap-"); env = {"HOME": home, "TMPDIR": home, **{f"XDG_{n}_HOME": f"{home}/{n.lower()}" for n in ("DATA", "CACHE", "CONFIG", "STATE")}}
+    pid = testbed.ask(["run", [ARTERY, "--incap", BASE + "/keeps"], {"GTK_A11Y": "none", **env}, os.getcwd()]); started.append(pid)
+    wait(lambda: said("kept capillarymark"), "the page"); time.sleep(1)
+    def marks(): return [f for d, _, fs in os.walk(home) for f in (os.path.join(d, x) for x in fs) if "capillarymark" in f or b"capillarymark" in open(f, "rb").read() or f":{server.server_port}".encode() in open(f, "rb").read()]
+    assert not marks(), f"while open: {marks()}"
+    testbed.ask(["key", "ctrl+h"]); time.sleep(0.2); testbed.ask(["key", "ctrl+q"]); time.sleep(1.5); assert not marks(), f"after closing: {marks()}"
+    left = [os.path.relpath(os.path.join(d, x), home) for d, _, fs in os.walk(home) for x in fs]; print("     left on disk:", left)
+    assert not any(n.endswith(("history", "tabs", "cookies.sqlite", "settings", "downloads")) for n in left), left
+
+def test_plain_pages_are_readable():
+    from PIL import Image
+    a = Artery(BASE + "/plain"); wait(lambda: "/plain" in paths(), "the page"); time.sleep(1.2)
+    shot = f"{a.profile}/shot.png"; testbed.ask(["shot", shot]); assert Image.open(shot).convert("RGB").getpixel((600, 500)) == (255, 255, 255), "a page without colours of its own should be white"; a.quit()
 
 
 if __name__ == "__main__":
