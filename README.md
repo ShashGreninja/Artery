@@ -66,10 +66,12 @@ Arterial, Venous, Plasma and Clot, plus blue for InCap windows. Pick one with Ct
 
 ## Install
 
-On Fedora, install the libraries, then [Blood](https://github.com/anomalyco/blood) 0.0.28 and Clang 16 or later:
+On Fedora, install the libraries and [Blood](https://github.com/anomalyco/blood), then build Artery:
 
 ```sh
-sudo dnf install webkitgtk6.0-devel gtk4-devel clang lld
+sudo dnf install git webkitgtk6.0-devel gtk4-devel clang lld
+curl -fsSL https://blood-lang.org/install.sh | sh
+export PATH="$HOME/.blood/bin:$PATH"
 git clone https://github.com/ShashGreninja/Artery && cd Artery
 ./build.sh
 ./install.sh            # for your user only; "./install.sh remove" undoes it
@@ -82,6 +84,56 @@ artery [--incap] [--profile DIR] [ADDRESS...]
 ```
 
 `--profile` keeps everything, downloads included, in one folder of your choice.
+
+Other Linux distributions should work with GTK 4.12 and WebKitGTK 2.40 (the 6.0 API) or newer, but only Fedora 45 has been tested. Their packages have other names.
+There is no macOS version.
+
+### Trying it on Windows, with WSL
+
+Artery is a Linux program, but Windows can run Linux programs in their own windows through WSL 2, on Windows 11 and up-to-date Windows 10.
+**This has not been tested on Windows yet.** The Linux steps were checked on a clean copy of Fedora 45. If you try it, please
+[say how it went](https://github.com/ShashGreninja/Artery/issues).
+
+1. In PowerShell, bring WSL up to date and see which versions of Fedora it offers:
+
+   ```powershell
+   wsl --update
+   wsl --list --online
+   ```
+
+2. Install the newest one, with the number from that list in place of `NN`, and open it. It asks you to choose a user name.
+
+   ```powershell
+   wsl --install FedoraLinux-NN
+   wsl -d FedoraLinux-NN
+   ```
+
+3. In Fedora, get the tools and Blood:
+
+   ```sh
+   sudo dnf install git webkitgtk6.0-devel gtk4-devel clang lld
+   curl -fsSL https://blood-lang.org/install.sh | sh
+   export PATH="$HOME/.blood/bin:$PATH"
+   ```
+
+4. Build Artery and start it:
+
+   ```sh
+   cd ~
+   git clone https://github.com/ShashGreninja/Artery && cd Artery
+   ./build.sh && ./install.sh
+   artery
+   ```
+
+Keep the folder inside Linux, as above, rather than under `/mnt/c`, where building is much slower.
+
+**If the window opens but pages stay blank**, WebKit may not be getting on with the graphics driver. Try:
+
+```sh
+WEBKIT_DISABLE_DMABUF_RENDERER=1 artery
+```
+
+Expect it to be slower than on Linux itself: the numbers above do not apply to WSL.
 
 ## Shortcuts
 
