@@ -45,3 +45,23 @@ test "another engine can be chosen" {
     assert resolve("a b", engines()[find_engine("DuckDuckGo")]) == "https://duckduckgo.com/?q=a+b"
     assert find_engine("Nothing") == 0
 }
+
+priv fn expanded(typed: str, known: Vec<Shortcut>) -> str { match expand(typed, known) { .Some(e) => e.url.clone(), .None => "none" } }
+
+test "slash shortcuts search their site, and other paths stay files" {
+    let known = shortcuts()
+    known.push(read_shortcut("nix https://search.nixos.org/packages?query=%s&sort=x") ?? known[0].clone())
+    assert expanded("/yt cats & dogs", known) == "https://www.youtube.com/results?search_query=cats+%26+dogs"
+    assert expanded("/w blood", known) == "https://en.wikipedia.org/w/index.php?search=blood"
+    assert expanded("/nix fire fox", known) == "https://search.nixos.org/packages?query=fire+fox&sort=x"
+    assert expanded("/gh ", known) == "https://github.com/"
+    assert expanded("/gh", known) == "none"
+    assert expanded("/home/me/notes.txt", known) == "none"
+    assert expanded("/unknown words", known) == "none"
+    assert expanded("yt cats", known) == "none"
+}
+
+test "a shortcut from the settings must lead to a website" {
+    assert read_shortcut("x javascript:alert(1)").is_none()
+    assert read_shortcut("nospace").is_none()
+}

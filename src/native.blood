@@ -81,12 +81,18 @@ pub extern service Gtk {
     fn grab_focus(widget: u64) -> i32 = "gtk_widget_grab_focus"
     fn is_ancestor(widget: u64, ancestor: u64) -> i32 = "gtk_widget_is_ancestor"
     fn get_width(widget: u64) -> i32 = "gtk_widget_get_width"
+    fn get_height(widget: u64) -> i32 = "gtk_widget_get_height"
     fn add_controller(widget: u64, controller: u64) = "gtk_widget_add_controller"
     fn key_controller_new() -> u64 = "gtk_event_controller_key_new"
     fn controller_set_phase(controller: u64, phase: i32) = "gtk_event_controller_set_propagation_phase"
     fn controller_get_widget(controller: u64) -> u64 = "gtk_event_controller_get_widget"
     fn click_gesture_new() -> u64 = "gtk_gesture_click_new"
     fn gesture_set_button(gesture: u64, button: u32) = "gtk_gesture_single_set_button"
+
+    fn compute_point(widget: u64, target: u64, from: Point, mut to: Point) -> i32 = "gtk_widget_compute_point"
+    fn editable_set_position(entry: u64, position: i32) = "gtk_editable_set_position"
+    fn clipboard(widget: u64) -> u64 = "gtk_widget_get_clipboard"
+    fn clipboard_set(clipboard: u64, text: std.ffi.CStr) = "gdk_clipboard_set_text"
 
     fn css_new() -> u64 = "gtk_css_provider_new"
     fn css_load(provider: u64, css: std.ffi.CStr) = "gtk_css_provider_load_from_string"
@@ -100,6 +106,11 @@ pub extern service Gtk {
 @repr(C)
 @derive(Copy)
 pub struct Value { kind: u64, data: u64, more: u64 }
+
+/// `graphene_point_t`.
+@repr(C)
+@derive(Copy)
+pub struct Point { x: f32, y: f32 }
 
 /// `GdkRGBA`.
 @repr(C)
@@ -139,6 +150,12 @@ pub extern service GLib {
     fn error_free(error: u64) = "g_error_free"
     fn special_dir(which: i32) -> Option<std.ffi.CStr> = "g_get_user_special_dir"
     fn open_with_default(uri: std.ffi.CStr, context: u64, error: u64) -> i32 = "g_app_info_launch_default_for_uri"
+
+    fn zone_new(name: std.ffi.CStr) -> u64 = "g_time_zone_new_identifier"
+    fn zone_unref(zone: u64) = "g_time_zone_unref"
+    fn time_now(zone: u64) -> u64 = "g_date_time_new_now"
+    fn time_text(time: u64, format: std.ffi.CStr) -> Option<std.ffi.CStr> = "g_date_time_format"
+    fn time_unref(time: u64) = "g_date_time_unref"
 
     fn application_new(id: std.ffi.CStr, flags: u32) -> u64 = "g_application_new"
     fn application_register(app: u64, cancellable: u64, error: u64) -> i32 = "g_application_register"

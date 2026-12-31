@@ -279,8 +279,21 @@ pub fn Window.select_row(w: Window, index: u64) needs { Native } {
     Gtk.viewport_scroll_to(Gtk.get_parent(w.panel_list), row, 0)
 }
 
-/// Puts the panel under the address bar, or in the middle for the command palette.
-pub fn Window.place_panel(w: Window, palette: bool) needs { Native } {
+/// Puts the panel under the box being typed in, or in the middle for the command palette.
+pub fn Window.place_panel(w: Window, mode: PanelMode) needs { Native } {
+    let palette = mode == .Palette
+    if mode == .Start {
+        let corner = Point { x: 0.0, y: 0.0 }
+        let _ = Gtk.compute_point(w.search, w.stack, Point { x: 0.0, y: 0.0 }, mut corner)
+        Gtk.set_visible(w.panel_entry, 0)
+        Gtk.set_align(w.panel, CENTER)
+        Gtk.set_size(w.panel, Gtk.get_width(w.search), -1)
+        Gtk.set_margin_top(w.panel, corner.y.to_i32() + Gtk.get_height(w.search) + 6)
+        Gtk.set_margin_start(w.panel, 0)
+        Gtk.set_visible(w.panel, 1)
+        return
+    }
+    Gtk.set_size(w.panel, 600, -1)
     Gtk.set_visible(w.panel_entry, if palette { 1 } else { 0 })
     Gtk.set_align(w.panel, if palette { CENTER } else { START })
     Gtk.set_margin_top(w.panel, if palette { 70 } else { 4 })

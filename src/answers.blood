@@ -1,0 +1,254 @@
+/// Answers typed straight into the address bar: sums, percentages, units and city times.
+/// Everything is worked out here; nothing is sent anywhere.
+namespace artery.answers
+
+@derive(Eq, Show)
+pub enum Answer {
+    Value { text: str }
+    /// The time now in `city`; `zone` is a name from the system's time zone list.
+    Clock { city: str, zone: str }
+}
+
+pub fn answer(typed: str) -> Option<Answer> {
+    let text = std.text.ascii_lower_str(typed.trim())
+    if city_time(text) is .Some(a) { return .Some(a) }
+    if converted(text) is .Some(v) { return .Some(.Value { text: v }) }
+    if sum(text) is .Some(v) { return .Some(.Value { text: show(v) }) }
+    .None
+}
+
+// ---------------------------------------------------------------- sums
+
+/// `failed` is set at the first thing that is not a sum; the value then means nothing.
+priv struct Sum { text: str, at: u64, failed: bool, operators: u64 }
+
+priv fn sum(typed: str) -> Option<f64> {
+    let asked = typed.starts_with("=") || typed.ends_with("=")
+    let text = typed.replace("=", "").replace("×", "*").replace("÷", "/").replace("−", "-").replace(",", "").trim().clone()
+    // `9/11`, `24/7`, `2026-12-31` and phone numbers are things people search for, not sums.
+    if !asked && !text.contains(" ") && only(text, "0123456789/-.") { return .None }
+    if text.contains("% of ") { text = text.replace("% of ", "/100*") }
+    let s = Sum { text, at: 0, failed: false, operators: 0 }
+    let v = s.terms()
+    if s.failed || s.peek() != 0 || s.operators == 0 || !is_finite(v) { return .None }
+    .Some(v)
+}
+
+priv fn only(text: str, allowed: str) -> bool {
+    let b: [u8] = text
+    let ok: [u8] = allowed
+    for x in b { let found = false; for y in ok { if x == y { found = true } }; if !found { return false } }
+    true
+}
+
+priv fn is_finite(v: f64) -> bool { v == v && v < 1.0e300 && v > 0.0 - 1.0e300 }
+
+/// The next character that is not a space; 0 at the end.
+priv fn Sum.peek(mut s: Sum) -> u8 {
+    while s.at < s.text.len() && s.text.byte(s.at) == ' ' { s.at += 1 }
+    if s.at < s.text.len() { s.text.byte(s.at) } else { 0 }
+}
+
+priv fn Sum.terms(mut s: Sum) -> f64 {
+    let v = s.factors()
+    while !s.failed {
+        let op = s.peek()
+        if op != '+' && op != '-' { break }
+        s.at += 1
+        s.operators += 1
+        let w = s.factors()
+        // `80 + 15%` means 15% of 80, as on a pocket calculator.
+        if s.peek() == '%' && s.after_percent() { s.at += 1; w = v * w / 100.0 }
+        v = if op == '+' { v + w } else { v - w }
+    }
+    v
+}
+
+/// Whether the `%` here ends a term, rather than asking for a remainder.
+priv fn Sum.after_percent(s: Sum) -> bool {
+    let i = s.at + 1
+    while i < s.text.len() && s.text.byte(i) == ' ' { i += 1 }
+    i == s.text.len() || s.text.byte(i) == '+' || s.text.byte(i) == '-' || s.text.byte(i) == ')'
+}
+
+priv fn Sum.factors(mut s: Sum) -> f64 {
+    let v = s.power()
+    while !s.failed {
+        let op = s.peek()
+        if op != '*' && op != '/' && op != 'x' && op != '%' || op == '%' && s.after_percent() { break }
+        s.at += 1
+        s.operators += 1
+        let w = s.power()
+        if op == '/' { v = v / w } else if op == '%' { v = v - (v / w).to_i64().to_f64() * w } else { v = v * w }
+    }
+    v
+}
+
+priv fn Sum.power(mut s: Sum) -> f64 {
+    if s.peek() == '-' { s.at += 1; return 0.0 - s.power() }
+    let v = s.atom()
+    if !s.failed && s.peek() == '^' {
+        s.at += 1
+        s.operators += 1
+        return raise(v, s.power())
+    }
+    v
+}
+
+priv fn Sum.atom(mut s: Sum) -> f64 {
+    let first = s.peek()
+    if first == '(' {
+        s.at += 1
+        let v = s.terms()
+        if s.peek() == ')' { s.at += 1 } else { s.failed = true }
+        return v
+    }
+    if s.text[s.at..s.text.len()].starts_with("sqrt") {
+        s.at += 4
+        s.operators += 1
+        return s.atom().sqrt()
+    }
+    if s.text[s.at..s.text.len()].starts_with("pi") { s.at += 2; return 3.141592653589793 }
+    let from = s.at
+    while s.at < s.text.len() && is_digit(s.text.byte(s.at)) { s.at += 1 }
+    if s.at == from || s.at - from > 40 { s.failed = true; return 0.0 }
+    std.num.parse_f64(s.text[from..s.at]) catch { std.Malformed { .. } => { s.failed = true; 0.0 } }
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' || c == '.' }
+
+/// Whole powers exactly, and halves through a square root; others are left out.
+priv fn raise(base: f64, power: f64) -> f64 {
+    let whole = power.to_i64()
+    if whole.to_f64() != power || whole > 2000 || whole < -2000 {
+        return if power == 0.5 { base.sqrt() } else { 0.0 / 0.0 }
+    }
+    let v: f64 = 1.0
+    for _ in 0..(if whole < 0 { 0 - whole } else { whole }) { v = v * base }
+    if whole < 0 { 1.0 / v } else { v }
+}
+
+/// At most ten meaningful digits, without trailing zeros, so 0.1 + 0.2 is 0.3.
+pub fn show(v: f64) -> str {
+    let size = if v < 0.0 { 0.0 - v } else { v }
+    if size >= 1.0e15 || size > 0.0 && size < 1.0e-6 { return "$v" }
+    let places: u64 = 9
+    let scale: f64 = 1.0e9
+    let limit: f64 = 10.0
+    while places > 0 && size >= limit { places -= 1; scale = scale / 10.0; limit = limit * 10.0 }
+    let units = (size * scale + 0.5).to_u64()
+    let divisor: u64 = 1
+    for _ in 0..places { divisor = divisor * 10 }
+    let fraction = "${units % divisor}"
+    let out = "${units / divisor}"
+    if v < 0.0 && units > 0 { out = "-$out" }
+    if places == 0 || units % divisor == 0 { return out }
+    while fraction.len() < places { fraction = "0$fraction" }
+    while fraction.ends_with("0") { fraction = fraction[0..fraction.len() - 1].clone() }
+    "$out.$fraction"
+}
+
+// ---------------------------------------------------------------- units
+
+/// `size` is how many of the family's base unit one of these is.
+priv struct Unit { family: str, size: f64, short: str, names: str }
+
+priv fn units() -> Vec<Unit> {
+    let all: Vec<Unit> = [
+        Unit { family: "length", size: 0.001, short: "mm", names: "mm millimetre millimeter" },
+        Unit { family: "length", size: 0.01, short: "cm", names: "cm centimetre centimeter" },
+        Unit { family: "length", size: 1.0, short: "m", names: "m metre meter" },
+        Unit { family: "length", size: 1000.0, short: "km", names: "km kilometre kilometer" },
+        Unit { family: "length", size: 0.0254, short: "in", names: "in inch inche" },
+        Unit { family: "length", size: 0.3048, short: "ft", names: "ft foot feet" },
+        Unit { family: "length", size: 0.9144, short: "yd", names: "yd yard" },
+        Unit { family: "length", size: 1609.344, short: "miles", names: "mi mile" },
+        Unit { family: "mass", size: 0.001, short: "mg", names: "mg milligram" },
+        Unit { family: "mass", size: 1.0, short: "g", names: "g gram" },
+        Unit { family: "mass", size: 1000.0, short: "kg", names: "kg kilo kilogram" },
+        Unit { family: "mass", size: 28.349523125, short: "oz", names: "oz ounce" },
+        Unit { family: "mass", size: 453.59237, short: "lb", names: "lb pound" },
+        Unit { family: "mass", size: 6350.29318, short: "stone", names: "st stone" },
+        Unit { family: "mass", size: 1000000.0, short: "tonnes", names: "t tonne" },
+        Unit { family: "volume", size: 0.001, short: "ml", names: "ml millilitre milliliter" },
+        Unit { family: "volume", size: 1.0, short: "litres", names: "l litre liter" },
+        Unit { family: "volume", size: 0.2365882365, short: "US cups", names: "cup" },
+        Unit { family: "volume", size: 0.473176473, short: "US pints", names: "pint pt" },
+        Unit { family: "volume", size: 3.785411784, short: "US gallons", names: "gal gallon" },
+        Unit { family: "speed", size: 0.2777777777777778, short: "km/h", names: "km/h kmh kph" },
+        Unit { family: "speed", size: 0.44704, short: "mph", names: "mph" },
+        Unit { family: "speed", size: 1.0, short: "m/s", names: "m/s" },
+        Unit { family: "speed", size: 0.5144444444444445, short: "knots", names: "knot kn" },
+        Unit { family: "data", size: 1000.0, short: "kB", names: "kb kilobyte" },
+        Unit { family: "data", size: 1000000.0, short: "MB", names: "mb megabyte" },
+        Unit { family: "data", size: 1000000000.0, short: "GB", names: "gb gigabyte" },
+        Unit { family: "data", size: 1000000000000.0, short: "TB", names: "tb terabyte" },
+        Unit { family: "data", size: 1024.0, short: "KiB", names: "kib" },
+        Unit { family: "data", size: 1048576.0, short: "MiB", names: "mib" },
+        Unit { family: "data", size: 1073741824.0, short: "GiB", names: "gib" },
+        Unit { family: "time", size: 1.0, short: "seconds", names: "s sec second" },
+        Unit { family: "time", size: 60.0, short: "minutes", names: "min minute" },
+        Unit { family: "time", size: 3600.0, short: "hours", names: "h hr hour" },
+        Unit { family: "time", size: 86400.0, short: "days", names: "day" },
+        Unit { family: "time", size: 604800.0, short: "weeks", names: "week" },
+        Unit { family: "heat", size: 1.0, short: "°C", names: "c °c celsiu celsius" },
+        Unit { family: "heat", size: 1.0, short: "°F", names: "f °f fahrenheit" },
+        Unit { family: "heat", size: 1.0, short: "K", names: "k kelvin" },
+    ]
+    all
+}
+
+priv fn find_unit(name: str) -> Option<Unit> {
+    let plain = if name.len() > 2 && name.ends_with("s") { name[0..name.len() - 1].clone() } else { name.clone() }
+    for u in units() { for n in u.names.split(" ") { if n == name || n == plain { return .Some(u.clone()) } } }
+    .None
+}
+
+/// `5 km in miles`, `72f to c`.
+priv fn converted(text: str) -> Option<str> {
+    let split = text.find(" in ") ?? text.find(" to ") ?? return .None
+    let left = text[0..split].trim().clone()
+    let n: u64 = if left.starts_with("-") { 1 } else { 0 }
+    while n < left.len() && (is_digit(left.byte(n)) || left.byte(n) == ',') { n += 1 }
+    let digits = left[0..n].clone().replace(",", "").clone()
+    let amount = std.num.parse_f64(digits) catch { std.Malformed { .. } => return .None }
+    let from = find_unit(left[n..left.len()].trim()) ?? return .None
+    let to = find_unit(text[split + 4..text.len()].trim()) ?? return .None
+    if from.family != to.family { return .None }
+    let v = if from.family == "heat" { from_celsius(to_celsius(amount, from.short), to.short) } else { amount * from.size / to.size }
+    .Some("${show(v)} ${to.short}")
+}
+
+priv fn to_celsius(v: f64, unit: str) -> f64 { if unit == "°F" { (v - 32.0) * 5.0 / 9.0 } else if unit == "K" { v - 273.15 } else { v } }
+priv fn from_celsius(v: f64, unit: str) -> f64 { if unit == "°F" { v * 9.0 / 5.0 + 32.0 } else if unit == "K" { v + 273.15 } else { v } }
+
+// ---------------------------------------------------------------- city times
+
+/// Cities whose zone is not simply `Region/City`, then those where it is.
+priv const CITIES: str = """
+Mumbai=Asia/Kolkata|Delhi=Asia/Kolkata|New Delhi=Asia/Kolkata|Bangalore=Asia/Kolkata|Bengaluru=Asia/Kolkata|Chennai=Asia/Kolkata|Hyderabad=Asia/Kolkata|Patna=Asia/Kolkata|Kolkata=Asia/Kolkata|India=Asia/Kolkata|Beijing=Asia/Shanghai|Shenzhen=Asia/Shanghai|San Francisco=America/Los_Angeles|Los Angeles=America/Los_Angeles|Seattle=America/Los_Angeles|San Diego=America/Los_Angeles|Las Vegas=America/Los_Angeles|New York=America/New_York|Boston=America/New_York|Washington=America/New_York|Miami=America/New_York|Atlanta=America/New_York|Philadelphia=America/New_York|Dallas=America/Chicago|Houston=America/Chicago|Austin=America/Chicago|Montreal=America/Toronto|Ottawa=America/Toronto|Rio de Janeiro=America/Sao_Paulo|Sao Paulo=America/Sao_Paulo|Mexico City=America/Mexico_City|Buenos Aires=America/Argentina/Buenos_Aires|Edinburgh=Europe/London|Manchester=Europe/London|Munich=Europe/Berlin|Hamburg=Europe/Berlin|Frankfurt=Europe/Berlin|Barcelona=Europe/Madrid|Milan=Europe/Rome|Geneva=Europe/Zurich|Abu Dhabi=Asia/Dubai|Hanoi=Asia/Ho_Chi_Minh|Hong Kong=Asia/Hong_Kong|Kuala Lumpur=Asia/Kuala_Lumpur|Tel Aviv=Asia/Jerusalem|Cape Town=Africa/Johannesburg|Canberra=Australia/Sydney|Wellington=Pacific/Auckland|Kyiv=Europe/Kyiv|UTC=UTC|GMT=UTC
+"""
+priv const ZONES: [str; 50] = [
+    "Asia/Tokyo", "Asia/Seoul", "Asia/Shanghai", "Asia/Singapore", "Asia/Bangkok", "Asia/Jakarta", "Asia/Manila", "Asia/Taipei", "Asia/Dhaka", "Asia/Kathmandu"
+    "Asia/Colombo", "Asia/Karachi", "Asia/Kabul", "Asia/Tehran", "Asia/Dubai", "Asia/Riyadh", "Asia/Baghdad", "Asia/Tashkent", "Europe/Istanbul", "Europe/Moscow"
+    "Europe/London", "Europe/Dublin", "Europe/Lisbon", "Europe/Madrid", "Europe/Paris", "Europe/Brussels", "Europe/Amsterdam", "Europe/Berlin", "Europe/Zurich", "Europe/Rome"
+    "Europe/Vienna", "Europe/Prague", "Europe/Warsaw", "Europe/Budapest", "Europe/Athens", "Europe/Helsinki", "Europe/Stockholm", "Europe/Oslo", "Europe/Copenhagen", "Africa/Cairo"
+    "Africa/Lagos", "Africa/Nairobi", "Africa/Johannesburg", "America/Chicago", "America/Denver", "America/Toronto", "America/Vancouver", "Australia/Sydney", "Australia/Melbourne", "Pacific/Auckland"
+]
+
+/// `time in tokyo` or `tokyo time`.
+priv fn city_time(text: str) -> Option<Answer> {
+    let name = if text.starts_with("time in ") { text[8..text.len()].trim().clone() } else if text.ends_with(" time") { text[0..text.len() - 5].trim().clone() } else { return .None }
+    for entry in CITIES.trim().split("|") {
+        let cut = entry.find("=") ?? continue
+        let city = entry[0..cut].clone()
+        let zone = entry[cut + 1..entry.len()].clone()
+        if std.text.ascii_lower_str(city) == name { return .Some(.Clock { city, zone }) }
+    }
+    for zone in ZONES {
+        let cut = zone.find("/") ?? continue
+        let city = zone[cut + 1..zone.len()].clone()
+        if std.text.ascii_lower_str(city) == name { return .Some(.Clock { city, zone: zone.clone() }) }
+    }
+    .None
+}

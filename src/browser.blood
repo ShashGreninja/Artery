@@ -38,12 +38,15 @@ pub enum Choice {
     Go { url: str }
     Switch { id: u64 }
     OpenFile { path: str }
+    /// Finish a half-typed shortcut.
+    Fill { text: str }
+    Copy { text: str }
 }
 
 pub struct Item { name: str, detail: str, choice: Choice }
 
 @derive(Copy, Eq)
-pub enum PanelMode { Closed, Address, Palette }
+pub enum PanelMode { Closed, Address, Start, Palette }
 
 /// Where things are kept. `profile` is what `--profile` gave, or empty.
 pub struct Folders { data: str, cache: str, downloads: str, profile: str }
@@ -492,10 +495,16 @@ priv fn Browser.suggest(mut b: Browser, mode: PanelMode, query: str) needs { Nat
     let q = std.text.ascii_lower_str(query.trim())
     b.items = []
     if palette { b.suggest_commands(q) } else {
-        let engine = artery.address.engines()[b.engine]
-        let url = artery.address.resolve(query, engine)
-        let search = url.starts_with(engine.prefix)
-        b.items.push(Item { name: query.trim().clone(), detail: if search { "Search ${engine.name}" } else { "Open" }, choice: .Go { url: move url } })
+        b.suggest_answer(query)
+        b.suggest_shortcuts(query)
+        if artery.address.expand(query, b.shortcuts()) is .Some(e) {
+            b.items.push(Item { name: if e.words.is_empty() { e.name.clone() } else { e.words.clone() }, detail: if e.words.is_empty() { "Open" } else { "Search ${e.name}" }, choice: .Go { url: e.url.clone() } })
+        } else {
+            let engine = artery.address.engines()[b.engine]
+            let url = artery.address.resolve(query, engine)
+            let search = url.starts_with(engine.prefix)
+            b.items.push(Item { name: query.trim().clone(), detail: if search { "Search ${engine.name}" } else { "Open" }, choice: .Go { url: move url } })
+        }
     }
     let shown: u64 = 0
     for t in b.tabs {
@@ -516,10 +525,50 @@ priv fn Browser.suggest(mut b: Browser, mode: PanelMode, query: str) needs { Nat
     Gtk.list_clear(b.w.panel_list)
     for item in b.items { b.w.add_row(item.name, item.detail) }
     b.panel = mode
-    b.w.place_panel(palette)
+    b.w.place_panel(mode)
     b.chosen = 0
     b.w.select_row(0)
     b.tell_callbacks()
+}
+
+/// The user's own shortcuts come first, so they can replace a built-in one.
+priv fn Browser.shortcuts(b: Browser) -> Vec<artery.address.Shortcut> {
+    let all = b.settings.shortcuts.clone()
+    for s in artery.address.shortcuts() { all.push(s.clone()) }
+    all
+}
+
+/// Lists shortcuts while their word is still being typed.
+priv fn Browser.suggest_shortcuts(mut b: Browser, query: str) {
+    if !query.starts_with("/") || query.contains(" ") { return }
+    let word = std.text.ascii_lower_str(query[1..query.len()].clone())
+    for s in b.shortcuts() {
+        if s.word.starts_with(word) { b.items.push(Item { name: "/${s.word}", detail: "Search ${s.name}", choice: .Fill { text: "/${s.word} " } }) }
+    }
+}
+
+priv fn Browser.suggest_answer(mut b: Browser, query: str) needs { Native } {
+    match artery.answers.answer(query) {
+        .Some(.Value { text }) => b.items.push(Item { name: "= $text", detail: "Enter to copy", choice: .Copy { text } })
+        .Some(.Clock { city, zone }) => {
+            let z = GLib.zone_new(c(zone))
+            if z == 0 { return }
+            let now = GLib.time_now(z)
+            let clock = take_text(GLib.time_text(now, c"%H:%M"))
+            let day = take_text(GLib.time_text(now, c"%A, UTC%:z"))
+            GLib.time_unref(now)
+            GLib.zone_unref(z)
+            b.items.push(Item { name: "$clock in $city", detail: day, choice: .Copy { text: clock } })
+        }
+        .None => ()
+    }
+}
+
+/// Copies text that GLib allocated, and frees it.
+priv fn take_text(t: Option<std.ffi.CStr>) -> str needs { GLib } {
+    let out = text_of(t)
+    if t is .Some(p) { GLib.free(p.as_ptr()) }
+    out
 }
 
 priv fn Browser.suggest_commands(mut b: Browser, q: str) {
@@ -553,6 +602,12 @@ priv fn Browser.suggest_commands(mut b: Browser, q: str) {
 priv fn Browser.choose(mut b: Browser, index: u64) needs { Native, Machine } {
     if index >= b.items.len() { return }
     let choice = b.items[index].choice.clone()
+    if choice is .Fill { text } {
+        let box = if b.panel == .Start { b.w.search } else { b.w.address }
+        Gtk.editable_set_text(box, c(text))
+        Gtk.editable_set_position(box, -1)
+        return
+    }
     b.typed = false
     b.close_panel()
     match move choice {
@@ -560,6 +615,12 @@ priv fn Browser.choose(mut b: Browser, index: u64) needs { Native, Machine } {
         .Go { url } => { let at = b.front; b.go(at, url) }
         .Switch { id } => { for i in 0..b.tabs.len() { if b.tabs[i].id == id { b.show(i); break } } }
         .OpenFile { path } => b.open_outside("file://${encode_path(path)}")
+        .Copy { text } => {
+            Gtk.clipboard_set(Gtk.clipboard(b.w.window), c(text))
+            b.toast("Copied $text")
+            b.refresh_bar()
+        }
+        .Fill { .. } => ()
     }
     // Commands leave the keyboard with the page again.
     if b.panel == .Closed && !b.find_open && b.tabs[b.front].view != 0 && !b.typed { let _ = Gtk.grab_focus(b.tabs[b.front].view) }
@@ -923,12 +984,16 @@ priv fn Browser.pressed(mut b: Browser, widget: u64) needs { Native, Machine } {
         return
     }
     if widget == w.panel_entry { let i = b.chosen; b.choose(i); return }
-    if widget == w.address && b.panel == .Address { let i = b.chosen; b.choose(i); return }
+    if widget == w.address && b.panel == .Address || widget == w.search && b.panel == .Start { let i = b.chosen; b.choose(i); return }
     if widget == w.address || widget == w.search {
         let text = entry_text(widget)
         if text.trim().is_empty() { return }
         let at = b.front
-        b.go(at, artery.address.resolve(text, artery.address.engines()[b.engine]))
+        let url = match artery.address.expand(text, b.shortcuts()) {
+            .Some(e) => e.url.clone()
+            .None => artery.address.resolve(text, artery.address.engines()[b.engine])
+        }
+        b.go(at, url)
         return
     }
     for i in 0..b.tabs.len() {
@@ -947,6 +1012,10 @@ priv fn Browser.edited(mut b: Browser, entry: u64) needs { Native, Machine } {
     if entry == b.w.find_entry { b.find_text(); return }
     let text = entry_text(entry)
     if entry == b.w.panel_entry { b.suggest(.Palette, text); return }
+    if entry == b.w.search {
+        if text.trim().is_empty() || b.playing { b.close_panel() } else { b.suggest(.Start, text) }
+        return
+    }
     if entry != b.w.address { return }
     b.typed = true
     if text.trim().is_empty() { b.close_panel() } else { b.suggest(.Address, text) }
@@ -970,8 +1039,9 @@ priv fn Browser.focus_moved(mut b: Browser) needs { Native } {
     let focus = Gtk.window_get_focus(b.w.window)
     if focus == 0 { return }
     let in_address = Gtk.is_ancestor(focus, b.w.address) != 0
+    let in_search = b.panel == .Start && Gtk.is_ancestor(focus, b.w.search) != 0
     if in_address && !b.typed { Gtk.editable_select(b.w.address, 0, -1) }
-    if b.panel != .Closed && !in_address && Gtk.is_ancestor(focus, b.w.panel) == 0 { b.typed = false; b.close_panel() }
+    if b.panel != .Closed && !in_address && !in_search && Gtk.is_ancestor(focus, b.w.panel) == 0 { b.typed = false; b.close_panel() }
 }
 
 pub fn Browser.finish(mut b: Browser) needs { Native, Machine } { b.save_tabs() }

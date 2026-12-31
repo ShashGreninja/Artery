@@ -1,0 +1,57 @@
+namespace artery.answers
+
+priv fn value(typed: str) -> str {
+    match answer(typed) { .Some(.Value { text }) => text, .Some(.Clock { zone, .. }) => zone, .None => "none" }
+}
+
+test "working out sums" {
+    assert value("18*24") == "432"
+    assert value("0.1 + 0.2") == "0.3"
+    assert value("2 + 3 * 4") == "14"
+    assert value("(2 + 3) * 4") == "20"
+    assert value("10 - 4 - 3") == "3"
+    assert value("-3 * -2") == "6"
+    assert value("2^10") == "1024"
+    assert value("2^3^2") == "512"
+    assert value("10 / 4") == "2.5"
+    assert value("1 / 3") == "0.333333333"
+    assert value("1,250 * 4") == "5000"
+    assert value("sqrt(144)") == "12"
+    assert value("2 * pi") == "6.283185307"
+    assert value("17 % 5") == "2"
+    assert value("3 x 4") == "12"
+}
+
+test "percentages" {
+    assert value("15% of 80") == "12"
+    assert value("80 + 15%") == "92"
+    assert value("80 - 25%") == "60"
+}
+
+test "things that look like sums but are searches" {
+    for text in ["9/11", "24/7", "2026-12-31", "555-1234", "42", "c++", "a+b", "1.1.1.1", "2 fast 2 furious", "blood", "", "-", "(", "1 / 0", "3 +", "5 in"] {
+        assert value(text) == "none"
+    }
+    assert value("9/12=") == "0.75"
+}
+
+test "converting units" {
+    assert value("5 km in miles") == "3.106855961 miles"
+    assert value("26.2 miles to km") == "42.1648128 km"
+    assert value("72f to c") == "22.22222222 °C"
+    assert value("-40 c in f") == "-40 °F"
+    assert value("6 feet in cm") == "182.88 cm"
+    assert value("2 lbs to kg") == "0.90718474 kg"
+    assert value("90 minutes in hours") == "1.5 hours"
+    assert value("1 gib to mb") == "1073.741824 MB"
+    assert value("5 km in kg") == "none"
+    assert value("5 people in paris") == "none"
+}
+
+test "city times" {
+    assert value("time in tokyo") == "Asia/Tokyo"
+    assert value("New York time") == "America/New_York"
+    assert value("time in Mumbai") == "Asia/Kolkata"
+    assert value("time in love") == "none"
+    assert value("dinner time") == "none"
+}

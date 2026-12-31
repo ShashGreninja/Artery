@@ -23,6 +23,58 @@ pub fn find_engine(name: str) -> u64 {
     0
 }
 
+/// `/yt cats` searches YouTube. The words replace `%s` in `target`, or go at its end.
+@derive(Eq, Show)
+pub struct Shortcut { pub word: str, pub name: str, pub target: str }
+
+pub fn shortcuts() -> Vec<Shortcut> {
+    let all: Vec<Shortcut> = [
+        Shortcut { word: "yt", name: "YouTube", target: "https://www.youtube.com/results?search_query=" },
+        Shortcut { word: "w", name: "Wikipedia", target: "https://en.wikipedia.org/w/index.php?search=" },
+        Shortcut { word: "gh", name: "GitHub", target: "https://github.com/search?q=" },
+        Shortcut { word: "maps", name: "Google Maps", target: "https://www.google.com/maps/search/" },
+        Shortcut { word: "r", name: "Reddit", target: "https://www.reddit.com/search/?q=" },
+        Shortcut { word: "so", name: "Stack Overflow", target: "https://stackoverflow.com/search?q=" },
+        Shortcut { word: "mdn", name: "MDN", target: "https://developer.mozilla.org/en-US/search?q=" },
+        Shortcut { word: "hn", name: "Hacker News", target: "https://hn.algolia.com/?q=" },
+        Shortcut { word: "imdb", name: "IMDb", target: "https://www.imdb.com/find/?q=" },
+        Shortcut { word: "g", name: "Google", target: "https://www.google.com/search?q=" },
+        Shortcut { word: "ddg", name: "DuckDuckGo", target: "https://duckduckgo.com/?q=" },
+    ]
+    all
+}
+
+/// Reads a shortcut from the settings: a word, a space, then where it goes.
+pub fn read_shortcut(line: str) -> Option<Shortcut> {
+    let cut = line.find(" ") ?? return .None
+    let target = line[cut + 1..line.len()].trim().clone()
+    let word = line[0..cut].clone()
+    if word.is_empty() || word.contains("/") || !is_web(target) { return .None }
+    .Some(Shortcut { word, name: site(target), target })
+}
+
+/// A shortcut in use: which one, the words after it, and the address they lead to.
+pub struct Expanded { pub name: str, pub words: str, pub url: str }
+
+/// Expands `/word rest`. Without a space after a known word, `typed` may still be a file path.
+pub fn expand(typed: str, known: Vec<Shortcut>) -> Option<Expanded> {
+    let text = typed.trim_start().clone()
+    if !text.starts_with("/") { return .None }
+    let cut = text.find(" ") ?? return .None
+    for s in known {
+        if text[1..cut] != s.word { continue }
+        let words = text[cut + 1..text.len()].trim().clone()
+        if words.is_empty() {
+            let host = host(s.target)
+            return .Some(Expanded { name: s.name.clone(), words, url: "https://$host/" })
+        }
+        let query = search_url(words, Engine { name: "", prefix: "" })
+        let url = if s.target.contains("%s") { s.target.replace("%s", query) } else { "${s.target}$query" }
+        return .Some(Expanded { name: s.name.clone(), words, url })
+    }
+    .None
+}
+
 /// The URL to open for `typed`: the address itself, or a search for it.
 pub fn resolve(typed: str, engine: Engine) -> str {
     let text = typed.trim().clone()

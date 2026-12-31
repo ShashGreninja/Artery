@@ -244,6 +244,17 @@ def test_unreachable_site_shows_a_page():
     a.open("/two"); wait(lambda: said("two shown"), "browsing to go on"); a.quit()
     assert "127.0.0.1:9" not in a.saved("history"), "an error page was put in history"
 
+def test_slash_shortcuts():
+    a = Artery(settings=f"shortcut\tt {BASE}/find?q=\n"); a.type("/t red cells"); a.key("enter"); wait(lambda: "/find?q=red+cells" in paths(), "the shortcut's search")
+    a.key("ctrl+l"); a.type("/t"); a.key("enter"); a.type("plasma"); a.key("enter")
+    wait(lambda: "/find?q=plasma" in paths(), "a shortcut finished from the list"); a.quit()
+
+def test_answers_are_copied():
+    a = Artery(BASE + "/keys"); wait(lambda: "/keys" in paths(), "the page"); painted()
+    a.key("ctrl+l"); a.type("18*24"); a.key("enter"); time.sleep(0.3); a.key("ctrl+v"); wait(lambda: said("typed 432"), "the answer to be pasted")
+    a.key("ctrl+t"); a.type("(2+3)*4"); a.key("enter"); a.key("ctrl+1"); time.sleep(0.3); a.key("ctrl+a", "ctrl+v"); wait(lambda: said("typed 20"), "an answer from the start page")
+    a.quit(); assert not any("find" in p for p in paths())
+
 def test_runner_starts_with_space_and_keeps_the_best():
     a = Artery(); a.key("space"); wait(lambda: a.saved("best-run").strip().isdigit(), "a run to end", 12)
     a.key("esc"); a.type(f"{BASE}/keys"); a.key("enter"); wait(lambda: "/keys" in paths(), "the search box to work again"); painted()
