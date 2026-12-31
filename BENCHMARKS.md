@@ -1,24 +1,25 @@
 # Benchmarks
 
-Measured on 30 and 31 December 2026. Lower is better everywhere. **Bold** is the best in each row.
+Measured on 30 and 31 December 2026; launch, memory and size again after pressing by name was added. Lower is better everywhere. **Bold** is the best in each row.
 
 | | Artery | Chrome 159 | Firefox 162 | Servo 0.9.0 |
 | --- | ---: | ---: | ---: | ---: |
-| Launch to first pixels, empty window | 124 ms | 431 ms | 783 ms | **82 ms** |
+| Launch to first pixels, empty window | 119 ms | 427 ms | 775 ms | **87 ms** |
 | Launch to a loaded local page | 430 ms | 371 ms | 1093 ms | **127 ms** |
 | Typed address: Enter to a loaded local page | 205 ms | **49 ms** | 56 ms | not possible |
 | Each page over a chain of 20 | **18 ms** | 24 ms | 34 ms | 52 ms |
 | JavaScript: loops, sorting, maps | 349 ms | 453 ms | 276 ms | **267 ms** |
 | JavaScript: rebuilding and measuring a page | 170 ms | **69 ms** | 79 ms | 216 ms |
-| Memory, empty window | **40 MB** | 472 MB | 745 MB | 104 MB |
-| Memory, five tabs loaded | **346 MB** | 517 MB | 812 MB | not possible |
-| Size on disk | **1.1 MB** | 462 MB | 351 MB | 131 MB |
+| Memory, empty window | **43 MB** | 314 MB | 782 MB | 103 MB |
+| Memory, five tabs loaded | **346 MB** | 397 MB | 804 MB | not possible |
+| Size on disk | **1.2 MB** | 462 MB | 351 MB | 131 MB |
 
 ## Where Artery wins
 
-- **Startup**, 3.5 times as fast as Chrome and 6.3 times as fast as Firefox.
-- **Memory with an empty window**, under a tenth of Chrome's. The start page is drawn natively, so no web engine runs until you go somewhere.
-- **Memory with five tabs.** Chrome's figure moved between 406 and 517 MB across sessions, for reasons not found; Artery's 346 MB is below all of them.
+- **Startup**, 3.6 times as fast as Chrome and 6.5 times as fast as Firefox.
+- **Memory with an empty window**, about a seventh of Chrome's. The start page is drawn natively, so no web engine runs until you go somewhere.
+- **Memory with five tabs.** Chrome's memory moves between sessions, for reasons not found: 397 to 517 MB with five tabs, and 314 to 472 MB with an
+  empty window. The table shows the latest and lowest. Artery's 346 and 43 MB are below all of them.
 - **Moving between pages**, against all three. Read the caveat below.
 - **Size**, with an asterisk: Artery uses the system's WebKitGTK, about 123 MB, which other apps can share.
 
@@ -27,7 +28,7 @@ Measured on 30 and 31 December 2026. Lower is better everywhere. **Bold** is the
 - **Servo starts faster, and opens a first page far faster.** Servo's shell is a demonstration of a Rust engine rather than
   a full browser, but the numbers are what they are.
 - **The first page you type.** Chrome and Firefox keep an engine running behind an empty window, so they need about 50 ms. Artery starts one as you
-  type and needs 205 ms. That is the price of the 40 MB window. Later pages do not pay it.
+  type and needs 205 ms. That is the price of the 43 MB window. Later pages do not pay it.
 - **Chrome opens a first page at launch a little faster.** Most of Artery's time there is WebKit starting its separate, sandboxed processes.
 - **Page-changing JavaScript** runs at 2.5 times Chrome's time. That is WebKit's speed; nothing in Artery can change it.
 
@@ -53,6 +54,9 @@ The runner, reader, link labels, Peek, shortcuts and answers were added after th
 
 History, clearing, permissions and InCap came later still: 141.3 ms to launch against 142.2 ms without them.
 
+Pressing by name was compared with the build before it in mixed order: launch 120.4 ms against 120.7, a first page 396.9 ms against 397.6, page to page
+17.9 ms against 17.8, an empty window 43.0 MB against 43.1, and five tabs 345.4 MB against 345.9. No real difference in any of them.
+
 The blocking table is from the first round.
 
 ## Blocking on and off
@@ -75,7 +79,7 @@ display at 1280x800 and 60 Hz, made by `tools/testbed.py`, never two tests at on
 
 - Each browser had its own new profile and one unmeasured launch first. Program files were already in the disk cache, so these are not
   first-launch-after-boot times.
-- Runs were interleaved: 9 for startup, 6 for the first page and typed addresses, 4 for browsing and JavaScript, 2 for memory. Values are medians;
+- Runs were interleaved: 10 for startup, 6 for the first page and typed addresses, 4 for browsing and JavaScript, 2 for memory. Values are medians;
   every run is in `bench/results/`.
 - *First pixels* is the first image a browser hands to the display. It may be blank in any of them, and does not mean ready to use.
 - *Each page* runs from one local page's load to the next, as a script on the page sees it. **Results fall on whole 60 Hz frames** (about 17, 33 and 50 ms), so this shows
