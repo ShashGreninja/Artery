@@ -1,0 +1,337 @@
+/// Ctrl+Space: type what a button is called, and press it with Enter. [[artery.page]] looks
+/// through the page, [[artery.names]] decides what matches, and this shows it and listens.
+/// Also the sheet of shortcuts that Ctrl+/ shows.
+namespace artery
+
+/// How long until the page is looked at again, in milliseconds, in case it has moved or changed.
+/// Long pages take longer to look through, so they get a rest of `REST` times that instead.
+priv const LOOK_AGAIN: u64 = 300
+priv const REST: u64 = 8
+/// Enter is ignored for this long after the page, not you, moved the highlight.
+priv const SETTLE: u64 = 500
+/// More outlines than this would hide the page.
+priv const OUTLINES: u64 = 120
+
+pub struct Naming {
+    /// The layer over the page, and the box with what was typed; 0 when it is away.
+    layer: u64
+    box: u64
+    typed_label: u64
+    count: u64
+    view: u64
+    typed: str
+    all: Vec<artery.names.Target>
+    /// The highlighted target; 0 when there is none.
+    picked: u64
+    /// What the page last answered, to tell when nothing has changed.
+    answer: str
+    answered: bool
+    /// When the page was last asked.
+    asked: u64
+    /// Questions the page has yet to answer, and whether the next is due.
+    asking: u64
+    due: bool
+    /// Targets the page was already scrolled to since the last key.
+    visited: Vec<u64>
+    /// When the page last moved the highlight by itself.
+    jumped: u64
+    /// Enter came before the page's first answer: what it asked for, as `stay` and `behind`.
+    early: Option<(bool, bool)>
+    /// Whether to go on after the press that is under way.
+    again: bool
+    drawn: Vec<u64>
+}
+
+pub fn Naming.new() -> Naming {
+    Naming { layer: 0, box: 0, typed_label: 0, count: 0, view: 0, typed: "", all: [], picked: 0, answer: "", answered: false, asked: 0, asking: 0, due: false, visited: [], jumped: 0, early: .None, again: false, drawn: [] }
+}
+
+priv fn milliseconds() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns / 1000000, 0).to_u64() }
+
+pub fn Browser.start_naming(mut b: Browser, view: u64) needs { Native, Machine } {
+    b.close_hints()
+    b.close_panel()
+    b.close_sheet()
+    let layer = Gtk.fixed_new()
+    let click = Gtk.click_gesture_new()
+    let _ = GLib.connect(click, c"pressed", Calls.names_click().raw(), b.mailbox, 0, 0)
+    Gtk.add_controller(layer, click)
+    let corner = Point { x: 0.0, y: 0.0 }
+    let _ = Gtk.compute_point(view, b.w.overlay, Point { x: 0.0, y: 0.0 }, mut corner)
+    let dim = Gtk.box_new(0, 0)
+    Gtk.add_class(dim, c"names-dim")
+    Gtk.set_size(dim, Gtk.get_width(view), Gtk.get_height(view))
+    Gtk.fixed_put(layer, dim, corner.x.to_f64(), corner.y.to_f64())
+    let box = Gtk.box_new(0, 18)
+    Gtk.add_class(box, c"panel")
+    Gtk.add_class(box, c"names")
+    Gtk.set_align(box, CENTER)
+    Gtk.set_align_down(box, END)
+    Gtk.set_margin_bottom(box, 26)
+    let typed = Gtk.label_new(c"")
+    Gtk.add_class(typed, c"typed")
+    let count = Gtk.label_new(c"")
+    Gtk.add_class(count, c"count")
+    Gtk.box_append(box, typed)
+    Gtk.box_append(box, count)
+    Gtk.overlay_add(b.w.overlay, layer)
+    Gtk.overlay_add(b.w.overlay, box)
+    b.naming = Naming { layer, box, typed_label: typed, count, view, ..Naming.new() }
+    b.tell_callbacks()
+    b.draw_names()
+    b.ask_names("new")
+}
+
+/// Asks the page what can be pressed. With a target's number, the page scrolls to it first.
+priv fn Browser.ask_names(mut b: Browser, what: str) needs { Native, Machine } {
+    b.naming.asked = milliseconds()
+    b.naming.asking += 1
+    Web.view_ask(b.naming.view, Web.message_new(c"names", Web.text_new(c(what))), 0, Calls.names_found().raw(), b.mailbox)
+}
+
+pub fn Browser.names_found(mut b: Browser, view: u64, result: u64) needs { Native, Machine } {
+    let reply = Web.view_ask_finish(view, result, 0)
+    GLib.unref(result)
+    let answer = if reply == 0 { "" } else { text_of(Web.text_get(Web.message_parameters(reply), 0)) }
+    if reply != 0 { GLib.unref(reply) }
+    if b.naming.layer == 0 || view != b.naming.view { return }
+    if b.naming.asking > 0 { b.naming.asking -= 1 }
+    if reply == 0 { b.close_names(); b.toast("Buttons cannot be found on this page"); return }
+    if !b.naming.due {
+        b.naming.due = true
+        let took = std.num.min(milliseconds() - b.naming.asked, 250)
+        let _ = GLib.timeout(std.num.max(LOOK_AGAIN, took * REST).to_u32(), Calls.names_tick().raw(), b.mailbox)
+    }
+    if b.naming.answered && answer == b.naming.answer { return }
+    let first = !b.naming.answered
+    b.naming.all = artery.names.read(answer)
+    b.naming.answer = move answer
+    b.naming.answered = true
+    let matches = artery.names.matching(b.naming.all, b.naming.typed)
+    if first { b.pick(artery.names.best(matches, b.naming.typed)) } else if artery.names.find(matches, b.naming.picked).is_none() {
+        // What was highlighted is gone, or the first match has only now appeared. Only look
+        // where the page has not just been.
+        let visited = b.naming.visited.clone()
+        let open = [t.clone() for t in matches if t.seen || !visited.contains(t.id)]
+        b.naming.jumped = milliseconds()
+        b.pick(artery.names.best(open, b.naming.typed))
+    }
+    b.draw_names()
+    if first && b.naming.early is .Some(how) {
+        // With several to choose from, you get to see them first.
+        if matches.len() == 1 && b.naming.picked != 0 { b.names_press(how.0, how.1) }
+    }
+}
+
+pub fn Browser.names_tick(mut b: Browser) needs { Native, Machine } {
+    b.naming.due = false
+    if b.naming.layer != 0 && b.naming.asking == 0 { b.ask_names("") }
+}
+
+/// Highlights a target, bringing it into view if need be.
+priv fn Browser.pick(mut b: Browser, id: u64) needs { Native, Machine } {
+    b.naming.picked = id
+    if artery.names.find(b.naming.all, id) is .Some(t) {
+        if !t.seen { b.naming.visited.push(id); b.ask_names("$id") }
+    }
+}
+
+pub fn Browser.names_type(mut b: Browser, letter: u32) needs { Native, Machine } {
+    if b.naming.layer == 0 { return }
+    if letter == 32 && b.naming.typed.is_empty() { return }
+    if std.text.Char.check(letter) is .Some(l) { std.text.push_char(mut b.naming.typed, l) }
+    b.names_retyped()
+}
+
+pub fn Browser.names_erase(mut b: Browser, all: bool) needs { Native, Machine } {
+    if b.naming.layer == 0 { return }
+    let kept = ""
+    if !all {
+        let letters = [l for l in std.text.chars(b.naming.typed)]
+        for i in 0..letters.len() { if i + 1 < letters.len() { std.text.push_char(mut kept, letters[i]) } }
+    }
+    b.naming.typed = move kept
+    b.names_retyped()
+}
+
+priv fn Browser.names_retyped(mut b: Browser) needs { Native, Machine } {
+    b.naming.visited = []
+    b.naming.jumped = 0
+    b.naming.early = .None
+    b.pick(artery.names.best(artery.names.matching(b.naming.all, b.naming.typed), b.naming.typed))
+    b.draw_names()
+}
+
+pub fn Browser.names_move(mut b: Browser, way: artery.names.Way) needs { Native, Machine } {
+    b.names_go(artery.names.beside(artery.names.matching(b.naming.all, b.naming.typed), b.naming.picked, way))
+}
+
+pub fn Browser.names_step(mut b: Browser, back: bool) needs { Native, Machine } {
+    b.names_go(artery.names.after(artery.names.matching(b.naming.all, b.naming.typed), b.naming.picked, back))
+}
+
+priv fn Browser.names_go(mut b: Browser, id: u64) needs { Native, Machine } {
+    if b.naming.layer == 0 || id == 0 { return }
+    b.naming.visited = []
+    b.naming.jumped = 0
+    b.pick(id)
+    b.draw_names()
+}
+
+pub fn Browser.names_press(mut b: Browser, stay: bool, behind: bool) needs { Native, Machine } {
+    let view = b.naming.view
+    if b.naming.layer == 0 { return }
+    if !b.naming.answered { if !b.naming.typed.is_empty() { b.naming.early = .Some((stay, behind)) }; return }
+    let t = match artery.names.find(b.naming.all, b.naming.picked) { .Some(t) => t, .None => return }
+    if milliseconds() - b.naming.jumped < SETTLE { return }
+    if artery.address.is_web(t.url) && t.kind == .Link && (behind || t.blank) {
+        let at = b.front + 1
+        if behind {
+            b.insert_tab(at, t.url, "")
+            b.wake(at)
+            if stay { b.start_naming(view) } else { b.close_names() }
+        } else { b.close_names(); b.insert_tab(at, t.url, ""); b.show(at) }
+        return
+    }
+    // Off the screen before the press: it may bring up a message that needs the keyboard.
+    b.take_names_down()
+    b.naming.again = stay
+    let _ = Gtk.grab_focus(view)
+    Web.view_ask(view, Web.message_new(c"press-named", Web.text_new(c("${t.id}\t${t.name}"))), 0, Calls.names_pressed().raw(), b.mailbox)
+    forget_names(view)
+}
+
+pub fn Browser.names_pressed(mut b: Browser, view: u64, result: u64) needs { Native, Machine } {
+    let reply = Web.view_ask_finish(view, result, 0)
+    GLib.unref(result)
+    let answer = if reply == 0 { "" } else { text_of(Web.text_get(Web.message_parameters(reply), 0)) }
+    if reply != 0 { GLib.unref(reply) }
+    let front = if b.peek.view != 0 { b.peek.view } else { b.tabs[b.front].view }
+    if view != front || b.naming.layer != 0 { return }
+    if answer == "changed" { b.toast("That changed just now, so it was not pressed. Ctrl+Space looks again") }
+    else if answer == "choosing" && b.enter_key != 0 {
+        // The list has the cursor now, and opens for the same Enter.
+        Gtk.display_put_event(Gtk.display(), b.enter_key)
+        Gtk.event_unref(b.enter_key)
+        b.enter_key = 0
+    } else if answer == "pressed" && b.naming.again { b.start_naming(view) }
+}
+
+priv fn forget_names(view: u64) needs { Native } { Web.view_ask(view, Web.message_new(c"forget", Web.text_new(c"")), 0, 0, 0) }
+
+pub fn Browser.close_names(mut b: Browser) needs { Native } {
+    if b.naming.layer == 0 { return }
+    let view = b.naming.view
+    b.take_names_down()
+    forget_names(view)
+}
+
+priv fn Browser.take_names_down(mut b: Browser) needs { Native } {
+    Gtk.overlay_remove(b.w.overlay, b.naming.layer)
+    Gtk.overlay_remove(b.w.overlay, b.naming.box)
+    // The timer may still be on its way.
+    let due = b.naming.due
+    b.naming = Naming { due, ..Naming.new() }
+    b.tell_callbacks()
+}
+
+/// Draws the outlines, the highlight with its name, and the box with what was typed.
+priv fn Browser.draw_names(mut b: Browser) needs { Native } {
+    let n = b.naming
+    for widget in n.drawn { Gtk.fixed_remove(n.layer, widget) }
+    let drawn: Vec<u64> = []
+    let matches = artery.names.matching(n.all, n.typed)
+    let corner = Point { x: 0.0, y: 0.0 }
+    let _ = Gtk.compute_point(n.view, b.w.overlay, Point { x: 0.0, y: 0.0 }, mut corner)
+    let zoom = Web.view_zoom(n.view)
+    let wide = Gtk.get_width(n.view).to_f64()
+    let high = Gtk.get_height(n.view).to_f64()
+    let at: u64 = 0
+    for i in 0..matches.len() {
+        let t = matches[i]
+        let picked = t.id == n.picked
+        if picked { at = i + 1 }
+        if !t.seen || drawn.len() >= OUTLINES && !picked { continue }
+        let room = if picked { 4.0 } else { 2.0 }
+        let left = std.num.max(t.left * zoom - room, 0.0)
+        let top = std.num.max(t.top * zoom - room, 0.0)
+        let right = std.num.min((t.left + t.width) * zoom + room, wide)
+        let bottom = std.num.min((t.top + t.height) * zoom + room, high)
+        if right - left < 4.0 || bottom - top < 4.0 { continue }
+        let outline = Gtk.box_new(0, 0)
+        Gtk.add_class(outline, c"name-box")
+        if picked { Gtk.add_class(outline, c"picked") }
+        Gtk.set_size(outline, (right - left).to_i32(), (bottom - top).to_i32())
+        Gtk.fixed_put(n.layer, outline, left + corner.x.to_f64(), top + corner.y.to_f64())
+        drawn.push(outline)
+        if picked {
+            let name = if t.name.is_empty() { "No name" } else { artery.names.short(t.name, 40) }
+            let tag = Gtk.label_new(c(name))
+            Gtk.add_class(tag, c"name-tag")
+            let long = std.num.min(name.len().to_f64(), 42.0) * 8.5 + 20.0
+            let x = std.num.max(std.num.min(left, wide - long), 0.0)
+            let y = if top >= 30.0 { top - 28.0 } else { std.num.min(bottom + 5.0, high - 28.0) }
+            Gtk.fixed_put(n.layer, tag, x + corner.x.to_f64(), y + corner.y.to_f64())
+            drawn.push(tag)
+        }
+    }
+    let empty = n.typed.is_empty()
+    Gtk.label_set_text(n.typed_label, c(if empty { "Type a button's name" } else { "${n.typed}▏" }))
+    set_class(n.typed_label, c"empty", empty)
+    let total = matches.len()
+    let note = if !n.answered { "Looking…" } else if total == 0 {
+        if empty { "Nothing to press here" } else { "Nothing called “${artery.names.short(n.typed, 40)}”" }
+    } else if at == 0 { "$total to choose from   ·   arrows move" } else if total == 1 { "Enter presses" } else { "$at of $total   ·   arrows move   ·   Enter presses" }
+    Gtk.label_set_text(n.count, c(note))
+    b.naming.drawn = move drawn
+}
+
+// ---------------------------------------------------------------- the shortcut sheet
+
+pub fn Browser.toggle_sheet(mut b: Browser) needs { Native } {
+    if b.sheet != 0 { b.close_sheet(); return }
+    b.close_hints()
+    b.close_panel()
+    let shade = Gtk.box_new(0, 0)
+    Gtk.add_class(shade, c"shade")
+    let click = Gtk.click_gesture_new()
+    let _ = GLib.connect(click, c"pressed", Calls.sheet_click().raw(), b.mailbox, 0, 0)
+    Gtk.add_controller(shade, click)
+    let card = Gtk.box_new(0, 44)
+    Gtk.add_class(card, c"panel")
+    Gtk.add_class(card, c"sheet")
+    Gtk.set_align(card, CENTER)
+    Gtk.set_align_down(card, CENTER)
+    Gtk.set_expand(card, 1)
+    for group in key_sheet() {
+        let column = Gtk.box_new(1, 5)
+        let title = Gtk.label_new(c(group.title))
+        Gtk.add_class(title, c"title")
+        Gtk.label_set_xalign(title, 0.0)
+        Gtk.box_append(column, title)
+        for line in group.lines {
+            let row = Gtk.box_new(0, 26)
+            let what = Gtk.label_new(c(line.name))
+            Gtk.add_class(what, c"what")
+            Gtk.label_set_xalign(what, 0.0)
+            Gtk.set_expand(what, 1)
+            let keys = Gtk.label_new(c(line.keys))
+            Gtk.add_class(keys, c"keys")
+            Gtk.box_append(row, what)
+            Gtk.box_append(row, keys)
+            Gtk.box_append(column, row)
+        }
+        Gtk.box_append(card, column)
+    }
+    Gtk.box_append(shade, card)
+    Gtk.overlay_add(b.w.overlay, shade)
+    b.sheet = shade
+    b.tell_callbacks()
+}
+
+pub fn Browser.close_sheet(mut b: Browser) needs { Native } {
+    if b.sheet == 0 { return }
+    Gtk.overlay_remove(b.w.overlay, b.sheet)
+    b.sheet = 0
+    b.tell_callbacks()
+}

@@ -35,6 +35,19 @@ pub enum Event {
     HintsFound { view: u64, result: u64 }
     HintKey { letter: u8, behind: bool }
     HintsLeft
+    /// The page has listed what can be pressed, for finding by name.
+    NamesFound { view: u64, result: u64 }
+    NamesType { letter: u32 }
+    NamesErase { all: bool }
+    NamesMove { way: artery.names.Way }
+    NamesStep { back: bool }
+    /// Press what is highlighted; `stay` keeps looking, `behind` opens a link in the background.
+    /// `key` is the press of Enter itself, for a list that only opens for a real one.
+    NamesPress { stay: bool, behind: bool, key: u64 }
+    NamesPressed { view: u64, result: u64 }
+    NamesTick
+    NamesLeft
+    SheetLeft
     /// Another launch of Artery handed over; an empty address means just come to the front.
     OpenHere { url: str }
     /// A page's HTML has been handed over for the reader.
@@ -80,11 +93,15 @@ pub struct Mailbox {
     pub peek: u64
     /// Link labels are showing and own the keyboard.
     pub hinting: bool
+    /// Finding by name has the keyboard.
+    pub naming: bool
+    /// The shortcut sheet is showing; any key puts it away.
+    pub sheet: bool
     /// The box above a list whose lines can be removed; 0 when there is none.
     pub removing: u64
 }
 
-pub fn Mailbox.new() -> Mailbox { Mailbox { events: [], quiet: false, panel_open: false, escape_wanted: false, track: 0, playing: false, start_search: 0, stranded: false, peek: 0, hinting: false, removing: 0 } }
+pub fn Mailbox.new() -> Mailbox { Mailbox { events: [], quiet: false, panel_open: false, escape_wanted: false, track: 0, playing: false, start_search: 0, stranded: false, peek: 0, hinting: false, naming: false, sheet: false, removing: 0 } }
 
 /// Addresses of the callbacks below, for handing to C.
 pub extern service Calls {
@@ -122,6 +139,11 @@ pub extern service Calls {
     @c_symbol("artery_on_data_cleared") fn data_cleared() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
     @c_symbol("artery_on_hints_found") fn hints_found() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
     @c_symbol("artery_on_hints_click") fn hints_click() -> std.ffi.CFn<fn(u64, i32, f64, f64, u64) -> ()>
+    @c_symbol("artery_on_names_found") fn names_found() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("artery_on_names_pressed") fn names_pressed() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("artery_on_names_click") fn names_click() -> std.ffi.CFn<fn(u64, i32, f64, f64, u64) -> ()>
+    @c_symbol("artery_on_names_tick") fn names_tick() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("artery_on_sheet_click") fn sheet_click() -> std.ffi.CFn<fn(u64, i32, f64, f64, u64) -> ()>
     @c_symbol("artery_on_shade") fn shade() -> std.ffi.CFn<fn(u64, i32, f64, f64, u64) -> ()>
     @c_symbol("artery_on_ready") fn ready() -> std.ffi.CFn<fn(u64) -> i32>
     @c_symbol("artery_on_settled") fn settled() -> std.ffi.CFn<fn(u64) -> i32>
@@ -162,7 +184,9 @@ pub extern service Rows { fn index(row: u64) -> i32 = "gtk_list_box_row_get_inde
 
 @c_fn("artery_on_key")
 priv fn on_key(controller: u64, key: u32, _code: u32, held: u32, box: u64) -> i32 needs { Gtk, Draw } {
-    let hinting = std.hot.with_box<Mailbox, bool>(box) { m => m.hinting }
+    let (hinting, naming, sheet) = std.hot.with_box<Mailbox, (bool, bool, bool)>(box) { m => (m.hinting, m.naming, m.sheet) }
+    if naming && names_key(controller, key, held, box) { return 1 }
+    if sheet && sheet_key(key, held, box) { return 1 }
     if hinting && hint_key(key, held, box) { return 1 }
     if shortcut(key, held) is .Some(command) { post(box, .Run { command }); return 1 }
     if held & (SHIFT | CONTROL | ALT) == 0 && game_key(controller, key, box) { return 1 }
@@ -189,6 +213,34 @@ priv fn hint_key(key: u32, held: u32, box: u64) -> bool {
     post(box, .HintsLeft)
     // A second Ctrl+J only puts them away.
     match command { .Some(.Hints { .. }) => true, .Some(_) => false, .None => true }
+}
+
+/// Keys while finding by name. None of them reach the page.
+priv fn names_key(controller: u64, key: u32, held: u32, box: u64) -> bool needs { Gtk } {
+    if key >= 0xffe1 && key <= 0xffee { return false }
+    let shift = held & SHIFT != 0
+    let control = held & CONTROL != 0
+    if key == KEY_ENTER || key == KEY_KEYPAD_ENTER { post(box, .NamesPress { stay: shift, behind: control, key: Gtk.event_ref(Gtk.controller_event(controller)) }); return true }
+    if key == KEY_BACKSPACE { post(box, .NamesErase { all: control }); return true }
+    if key == KEY_ESCAPE { post(box, .NamesLeft); return true }
+    if shortcut(key, held) is .Some(command) {
+        post(box, .NamesLeft)
+        // A second Ctrl+Space only ends it.
+        return command == .PressByName
+    }
+    if key == KEY_TAB || key == KEY_SHIFT_TAB { post(box, .NamesStep { back: shift }); return true }
+    let way: Option<artery.names.Way> = if key == KEY_LEFT { .Some(.Left) } else if key == KEY_RIGHT { .Some(.Right) } else if key == KEY_UP { .Some(.Up) } else if key == KEY_DOWN { .Some(.Down) } else { .None }
+    if way is .Some(w) { post(box, .NamesMove { way: w }); return true }
+    let letter = Gtk.key_letter(key)
+    if letter >= 32 && letter != 127 && !control && held & ALT == 0 { post(box, .NamesType { letter }) }
+    true
+}
+
+/// Any key puts the shortcut sheet away, and a shortcut then does its work too.
+priv fn sheet_key(key: u32, held: u32, box: u64) -> bool {
+    if key >= 0xffe1 && key <= 0xffee { return false }
+    post(box, .SheetLeft)
+    match shortcut(key, held) { .Some(.ShowKeys) | .None => true, .Some(_) => false }
 }
 
 /// Keys for the runner. Returns whether the key was one.
@@ -405,3 +457,18 @@ priv fn on_tick(box: u64) -> i32 { post(box, .Tick); 1 }
 
 @c_fn("artery_on_toast_over")
 priv fn on_toast_over(box: u64) -> i32 { post(box, .ToastOver); 0 }
+
+@c_fn("artery_on_names_found")
+priv fn on_names_found(view: u64, result: u64, box: u64) needs { GLib } { post(box, .NamesFound { view, result: GLib.ref(result) }) }
+
+@c_fn("artery_on_names_pressed")
+priv fn on_names_pressed(view: u64, result: u64, box: u64) needs { GLib } { post(box, .NamesPressed { view, result: GLib.ref(result) }) }
+
+@c_fn("artery_on_names_click")
+priv fn on_names_click(_gesture: u64, _presses: i32, _x: f64, _y: f64, box: u64) { post(box, .NamesLeft) }
+
+@c_fn("artery_on_names_tick")
+priv fn on_names_tick(box: u64) -> i32 { post(box, .NamesTick); 0 }
+
+@c_fn("artery_on_sheet_click")
+priv fn on_sheet_click(_gesture: u64, _presses: i32, _x: f64, _y: f64, box: u64) { post(box, .SheetLeft) }

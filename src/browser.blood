@@ -113,6 +113,11 @@ pub struct Browser {
     hint_view: u64
     hint_typed: str
     hint_behind: bool
+    /// Finding by name, and the shortcut sheet (0 when it is away).
+    naming: Naming
+    /// The press of Enter that chose something by name; 0 when there is none.
+    enter_key: u64
+    sheet: u64
     /// The runner on the start page.
     track: u64
     playing: bool
@@ -144,7 +149,7 @@ pub fn Browser.new(mailbox: u64, w: Window, private: bool, move folders: Folders
     Browser {
         mailbox, w, private, folders, settings, theme, engine, tabs: [], front: 0, next_id: 1, closed: [], bookmarks
         history: [], history_ready: false, items: [], chosen: 0, panel: .Closed, typed: false, find_open: false
-        downloads: [], downloads_ready: false, asks: [], ask_box: NO_ASK_BOX, ask_shown: 0, ask_since: 0, dismissed: [], sweep: .None, toasts: 0, peek: NO_PEEK, peek_broken: false, peek_origin: "", warm_view: 0, chip_woken: 0, hints: [], hint_layer: 0, hint_view: 0, hint_typed: "", hint_behind: false, track, playing: false, tabs_changed: false, quitting: false
+        downloads: [], downloads_ready: false, asks: [], ask_box: NO_ASK_BOX, ask_shown: 0, ask_since: 0, dismissed: [], sweep: .None, toasts: 0, peek: NO_PEEK, peek_broken: false, peek_origin: "", warm_view: 0, chip_woken: 0, hints: [], hint_layer: 0, hint_view: 0, hint_typed: "", hint_behind: false, naming: Naming.new(), enter_key: 0, sheet: 0, track, playing: false, tabs_changed: false, quitting: false
         session: 0, content: 0, view_settings: 0, filters: 0, filters_ready: false, reload_when_ready: false
     }
 }
@@ -156,7 +161,7 @@ priv fn seconds() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000
 // ---------------------------------------------------------------- tabs
 
 /// Adds a tab at position `at` without showing it.
-priv fn Browser.insert_tab(mut b: Browser, at: u64, url: str, title: str) needs { Native, Machine } {
+pub fn Browser.insert_tab(mut b: Browser, at: u64, url: str, title: str) needs { Native, Machine } {
     let button = b.w.add_tab(b.mailbox)
     let after = if at == 0 { 0 } else { b.tabs[at - 1].button.root }
     Gtk.box_reorder_after(b.w.tabs, button.root, after)
@@ -419,7 +424,7 @@ pub fn Browser.go(mut b: Browser, at: u64, url: str) needs { Native, Machine } {
 }
 
 /// Gives a tab a live view and loads its page.
-priv fn Browser.wake(mut b: Browser, at: u64) needs { Native, Machine } {
+pub fn Browser.wake(mut b: Browser, at: u64) needs { Native, Machine } {
     b.start_web()
     let view = GLib.ref_sink(new_view(0, b.session, b.content, b.view_settings))
     b.adopt(view)
@@ -586,6 +591,8 @@ pub fn Browser.tell_callbacks(b: Browser) {
     let stranded = t.broken && !wanted && !b.playing
     let playing = b.playing && !open
     let hinting = b.hint_layer != 0
+    let naming = b.naming.layer != 0
+    let sheet = b.sheet != 0
     let removing = match b.panel { .History | .Bookmarks | .Downloads | .Answers => b.w.panel_entry, _ => 0 }
     std.hot.with_box_mut<Mailbox, ()>(b.mailbox) { mut m =>
         m.panel_open = open
@@ -595,6 +602,8 @@ pub fn Browser.tell_callbacks(b: Browser) {
         m.playing = playing
         m.peek = peek
         m.hinting = hinting
+        m.naming = naming
+        m.sheet = sheet
         m.removing = removing
     }
 }
@@ -922,12 +931,15 @@ pub fn Browser.run(mut b: Browser, command: Command) needs { Native, Machine } {
             .CloseTab => { b.close_peek(); return }
             .Read => { b.keep_peek(); b.run(.Read); return }
             .Hints { behind } => { b.ask_for_links(b.peek.view, behind); return }
+            .PressByName => { b.start_naming(b.peek.view); return }
             .Find | .Play => b.close_peek()
             _ => ()
         }
     }
     match command {
         .NewTab => b.new_tab()
+        .PressByName => if view != 0 { b.start_naming(view) } else { b.toast("Open a page first") }
+        .ShowKeys => b.toggle_sheet()
         .CloseTab => b.close_tab(at)
         .ReopenTab => {
             let page = b.closed.pop() catch { std.NotFound { .. } => { b.toast("No closed tabs"); return } }
@@ -1082,6 +1094,7 @@ priv fn Browser.show_hints(mut b: Browser, view: u64, result: u64) needs { Nativ
 }
 
 pub fn Browser.close_hints(mut b: Browser) needs { Native } {
+    b.close_names()
     if b.hint_layer == 0 { return }
     Gtk.overlay_remove(b.w.overlay, b.hint_layer)
     b.hint_layer = 0
@@ -1276,6 +1289,20 @@ pub fn Browser.handle(mut b: Browser, move event: Event) needs { Native, Machine
         .HintsFound { view, result } => b.show_hints(view, result)
         .HintKey { letter, behind } => b.type_hint(letter, behind)
         .HintsLeft => b.close_hints()
+        .NamesFound { view, result } => b.names_found(view, result)
+        .NamesType { letter } => b.names_type(letter)
+        .NamesErase { all } => b.names_erase(all)
+        .NamesMove { way } => b.names_move(way)
+        .NamesStep { back } => b.names_step(back)
+        .NamesPress { stay, behind, key } => {
+            if b.enter_key != 0 { Gtk.event_unref(b.enter_key) }
+            b.enter_key = key
+            b.names_press(stay, behind)
+        }
+        .NamesPressed { view, result } => b.names_pressed(view, result)
+        .NamesTick => b.names_tick()
+        .NamesLeft => b.close_names()
+        .SheetLeft => b.close_sheet()
         .Asked { view, request } => b.asked(view, request)
         .StateAsked { query } => b.state_asked(query)
         .DataCleared { manager, result } => {

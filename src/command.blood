@@ -12,6 +12,9 @@ pub enum Command {
     Hints { behind: bool }
     ZoomIn, ZoomOut, ZoomReset, Fullscreen
     InCapWindow, Play, Quit
+    /// Press something in the page by typing its name.
+    PressByName
+    ShowKeys
     ShowHistory, ShowBookmarks, ShowDownloads, ShowAnswers, ClearData
     /// Answer the question a website is asking.
     Allow, Block
@@ -38,6 +41,7 @@ pub fn commands() -> Vec<CommandInfo> {
         CommandInfo { name: "Reload", keys: "Ctrl+R", command: .Reload },
         CommandInfo { name: "Reload without cache", keys: "Ctrl+Shift+R", command: .ReloadFresh },
         CommandInfo { name: "Bookmark this page", keys: "Ctrl+D", command: .Bookmark },
+        CommandInfo { name: "Press a button by name", keys: "Ctrl+Space", command: .PressByName },
         CommandInfo { name: "Label links to open by keyboard", keys: "Ctrl+J", command: .Hints { behind: false } },
         CommandInfo { name: "Label links to open in the background", keys: "Ctrl+Shift+J", command: .Hints { behind: true } },
         CommandInfo { name: "Read without distractions", keys: "Ctrl+E", command: .Read },
@@ -54,11 +58,35 @@ pub fn commands() -> Vec<CommandInfo> {
         CommandInfo { name: "Bookmarks", keys: "Ctrl+Shift+O", command: .ShowBookmarks },
         CommandInfo { name: "Downloads", keys: "Ctrl+Shift+Y", command: .ShowDownloads },
         CommandInfo { name: "Clear browsing data", keys: "Ctrl+Shift+Del", command: .ClearData },
+        CommandInfo { name: "Keyboard shortcuts", keys: "Ctrl+/", command: .ShowKeys },
         CommandInfo { name: "Site permissions", keys: "", command: .ShowAnswers },
         CommandInfo { name: "Run, little cell", keys: "Space on the start page", command: .Play },
         CommandInfo { name: "Quit", keys: "Ctrl+Q", command: .Quit },
     ]
     all
+}
+
+/// A line of the shortcut sheet: what the keys do, and the keys.
+pub struct KeyLine { pub name: str, pub keys: str }
+pub struct KeyGroup { pub title: str, pub lines: Vec<KeyLine> }
+
+/// Every shortcut, in the two columns of the sheet that Ctrl+/ shows.
+pub fn key_sheet() -> Vec<KeyGroup> {
+    let page: Vec<KeyLine> = [KeyLine { name: "Press a button by name", keys: "Ctrl+Space" }]
+    let rest: Vec<KeyLine> = [KeyLine { name: "Every command", keys: "Ctrl+K" }]
+    for c in commands() {
+        if c.keys.is_empty() { continue }
+        let line = KeyLine { name: c.name.clone(), keys: c.keys.clone() }
+        match c.command {
+            .PressByName => ()
+            .Hints { .. } | .Read | .Find | .Back | .Forward | .Reload | .ReloadFresh | .ZoomIn | .ZoomOut | .ZoomReset | .Fullscreen | .Bookmark | .ToggleMute | .ToggleBlocking => page.push(move line)
+            _ => rest.push(move line)
+        }
+    }
+    page.push(KeyLine { name: "Peek at a link", keys: "Shift+click" })
+    page.push(KeyLine { name: "Open a link in the background", keys: "Ctrl+click" })
+    rest.push(KeyLine { name: "Go to a tab", keys: "Ctrl+1 to Ctrl+9" })
+    [KeyGroup { title: "In a page", lines: move page }, KeyGroup { title: "Around Artery", lines: move rest }]
 }
 
 /// Modifier keys held during a key press, as GDK reports them.
@@ -74,12 +102,13 @@ pub const KEY_SPACE: u32 = 0x20
 pub const KEY_DELETE: u32 = 0xffff
 pub const KEY_UP: u32 = 0xff52
 pub const KEY_DOWN: u32 = 0xff54
-priv const KEY_LEFT: u32 = 0xff51
-priv const KEY_RIGHT: u32 = 0xff53
+pub const KEY_LEFT: u32 = 0xff51
+pub const KEY_RIGHT: u32 = 0xff53
 priv const KEY_PAGE_UP: u32 = 0xff55
 priv const KEY_PAGE_DOWN: u32 = 0xff56
-priv const KEY_TAB: u32 = 0xff09
-priv const KEY_SHIFT_TAB: u32 = 0xfe20
+pub const KEY_BACKSPACE: u32 = 0xff08
+pub const KEY_TAB: u32 = 0xff09
+pub const KEY_SHIFT_TAB: u32 = 0xfe20
 priv const KEY_F5: u32 = 0xffc2
 priv const KEY_F6: u32 = 0xffc3
 priv const KEY_F11: u32 = 0xffc8
@@ -109,6 +138,9 @@ pub fn shortcut(key: u32, held: u32) -> Option<Command> {
     if key == '+' || key == '=' || key == KEY_KEYPAD_ADD { return .Some(.ZoomIn) }
     if key == '-' || key == KEY_KEYPAD_SUBTRACT { return .Some(.ZoomOut) }
     if key == KEY_DELETE { return if shift { .Some(.ClearData) } else { .None } }
+    // `/` needs Shift on some layouts.
+    if key == '/' || key == '?' { return .Some(.ShowKeys) }
+    if key == KEY_SPACE { return if shift { .None } else { .Some(.PressByName) } }
     let letter = if key >= 'A' && key <= 'Z' { key + 32 } else { key }
     if shift {
         return match letter {

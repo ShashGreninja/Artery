@@ -22,3 +22,14 @@ test "ordinary typing is left to the page" {
     assert shortcut('v', CONTROL) == .None
     assert shortcut('t', CONTROL | ALT) == .None
 }
+
+test "press by name and the shortcut sheet have their keys" {
+    assert shortcut(' ', CONTROL) == .Some(.PressByName) && shortcut(' ', 0) == .None
+    assert shortcut('/', CONTROL) == .Some(.ShowKeys) && shortcut('?', CONTROL | SHIFT) == .Some(.ShowKeys)
+    let groups = key_sheet()
+    let lines: u64 = 0
+    for g in groups { for l in g.lines { lines += 1; assert !l.keys.is_empty() } }
+    let listed: u64 = 0
+    for c in commands() { if !c.keys.is_empty() { listed += 1 } }
+    assert groups.len() == 2 && lines == listed + 4
+}

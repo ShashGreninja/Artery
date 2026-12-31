@@ -31,6 +31,7 @@ pub extern service Gtk {
     fn overlay_set_child(overlay: u64, child: u64) = "gtk_overlay_set_child"
     fn fixed_new() -> u64 = "gtk_fixed_new"
     fn fixed_put(fixed: u64, child: u64, x: f64, y: f64) = "gtk_fixed_put"
+    fn fixed_remove(fixed: u64, child: u64) = "gtk_fixed_remove"
     fn overlay_remove(overlay: u64, child: u64) = "gtk_overlay_remove_overlay"
     fn overlay_add(overlay: u64, child: u64) = "gtk_overlay_add_overlay"
     fn scrolled_new() -> u64 = "gtk_scrolled_window_new"
@@ -108,6 +109,13 @@ pub extern service Gtk {
     fn css_load(provider: u64, css: std.ffi.CStr) = "gtk_css_provider_load_from_string"
     fn css_use(display: u64, provider: u64, priority: u32) = "gtk_style_context_add_provider_for_display"
     fn display() -> u64 = "gdk_display_get_default"
+    /// The key press being handled, and a way to have it handled again later.
+    fn controller_event(controller: u64) -> u64 = "gtk_event_controller_get_current_event"
+    fn event_ref(event: u64) -> u64 = "gdk_event_ref"
+    fn event_unref(event: u64) = "gdk_event_unref"
+    fn display_put_event(display: u64, event: u64) = "gdk_display_put_event"
+    /// The letter a key types; 0 when it types none.
+    fn key_letter(key: u32) -> u32 = "gdk_keyval_to_unicode"
     fn settings() -> u64 = "gtk_settings_get_default"
     fn colour_scheme_type() -> u64 = "gtk_interface_color_scheme_get_type"
 }

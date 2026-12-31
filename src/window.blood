@@ -191,7 +191,7 @@ pub fn Window.open(mailbox: u64, private: bool) -> Window needs { Native } {
 }
 
 pub fn idle_hint(private: bool) -> str {
-    if private { "History, cookies and logins vanish when this window closes. Downloads and bookmarks stay." } else { "Ctrl+K for commands   ·   Space to run" }
+    if private { "History, cookies and logins vanish when this window closes. Downloads and bookmarks stay." } else { "Ctrl+K for commands   ·   Ctrl+Space in a page to press things by name   ·   Space to run" }
 }
 
 priv fn start_page(search: u64, hint: u64, track: u64, mailbox: u64) -> u64 needs { Native } {

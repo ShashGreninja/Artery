@@ -110,6 +110,18 @@ entry.unsafe image.left { color: @pulse; }
 .peek-bar button:hover { background: @field; color: @text; }
 .peek-bar button:focus { border-color: @pulse; color: @text; outline: none; }
 .link-label { background: @pulse; color: @on_pulse; font: 700 11px monospace; padding: 1px 5px; border-radius: 4px; box-shadow: 0 1px 4px alpha(black, 0.45); animation: appear 90ms ease-out; }
+.names-dim { background: alpha(black, 0.28); }
+.name-box { border: 1px solid alpha(@pulse, 0.75); border-radius: 6px; }
+.name-box.picked { border: 3px solid @pulse; background: alpha(@pulse, 0.16); box-shadow: 0 0 0 3px alpha(black, 0.35), 0 0 22px alpha(@pulse, 0.55); }
+.name-tag { background: @pulse; color: @on_pulse; font-weight: 700; font-size: 13px; padding: 2px 8px; border-radius: 5px; box-shadow: 0 1px 6px alpha(black, 0.5); }
+.names { padding: 9px 16px; }
+.names .typed { color: @text; font-size: 18px; font-weight: 600; }
+.names .typed.empty { color: @quiet; font-weight: normal; }
+.names .count { color: @quiet; font-size: 13px; }
+.sheet { padding: 20px 26px 22px 26px; animation: rise 170ms ease-out; }
+.sheet .title { color: @pulse; font-weight: 700; padding: 0 0 8px 0; }
+.sheet .what { color: @text; }
+.sheet .keys { color: @quiet; padding: 0; }
 .toast { padding: 9px 16px; color: @text; }
 .badge { background: @pulse; color: @on_pulse; font-size: 11px; font-weight: 700; letter-spacing: 0.6px; padding: 2px 8px; border-radius: 9px; margin: 0 6px 0 2px; }
 .panel row.day { color: @quiet; font-size: 12px; padding: 12px 10px 4px 10px; }
