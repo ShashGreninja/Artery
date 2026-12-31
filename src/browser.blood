@@ -936,7 +936,7 @@ priv fn Browser.show_hints(mut b: Browser, view: u64, result: u64) needs { Nativ
     let zoom = Web.view_zoom(view)
     for i in 0..b.hints.len() {
         let label = Gtk.label_new(c(std.text.ascii_upper_str(b.hints[i].label)))
-        Gtk.add_class(label, c"hint")
+        Gtk.add_class(label, c"link-label")
         let x = std.num.max(b.hints[i].left * zoom - 6.0, 0.0) + corner.x.to_f64()
         let y = std.num.max(b.hints[i].top * zoom - 4.0, 0.0) + corner.y.to_f64()
         Gtk.fixed_put(layer, label, x, y)

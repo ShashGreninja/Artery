@@ -105,6 +105,6 @@ entry.unsafe image.left { color: @pulse; }
 .peek-bar button { background: none; border: 1px solid transparent; box-shadow: none; color: @quiet; min-height: 26px; padding: 0 9px; border-radius: 6px; font-weight: normal; }
 .peek-bar button:hover { background: @field; color: @text; }
 .peek-bar button:focus { border-color: @pulse; color: @text; outline: none; }
-.hint { background: @pulse; color: @on_pulse; font: 700 11px monospace; padding: 1px 5px; border-radius: 4px; box-shadow: 0 1px 4px alpha(black, 0.45); animation: appear 90ms ease-out; }
+.link-label { background: @pulse; color: @on_pulse; font: 700 11px monospace; padding: 1px 5px; border-radius: 4px; box-shadow: 0 1px 4px alpha(black, 0.45); animation: appear 90ms ease-out; }
 .toast { padding: 9px 16px; color: @text; }
 """
