@@ -1,0 +1,86 @@
+/// What websites have to ask for, and what you answered.
+namespace artery.permissions
+
+/// An answer that is remembered. `origin` is `https://host`, so an answer for one site, or for
+/// the same site without encryption, never counts for another.
+@derive(Eq, Show)
+pub struct Answer { pub origin: str, pub thing: str, pub allow: bool }
+
+pub const CAMERA: str = "camera"
+pub const MICROPHONE: str = "microphone"
+pub const LOCATION: str = "location"
+pub const NOTIFICATIONS: str = "notifications"
+pub const CLIPBOARD: str = "clipboard"
+pub const POINTER: str = "pointer"
+pub const SCREEN: str = "screen"
+
+/// The scheme, host and port of `url`; empty when it is not a web page.
+pub fn origin(url: str) -> str {
+    let lower = std.text.ascii_lower_str(url)
+    if !artery.address.is_web(lower) { return "" }
+    let start = (lower.find("//") ?? return "") + 2
+    let end = start
+    while end < lower.len() && lower.byte(end) != '/' && lower.byte(end) != '?' && lower.byte(end) != '#' { end += 1 }
+    let host = lower[start..end].clone()
+    // Anything before an @ is a user name, not the site.
+    let i = host.len()
+    while i > 0 { i -= 1; if host.byte(i) == '@' { host = host[i + 1..host.len()].clone(); break } }
+    if host.is_empty() { return "" }
+    "${lower[0..start]}$host"
+}
+
+/// What was answered for all of `things`: refused if any was, allowed if all were.
+pub fn answer(known: Vec<Answer>, origin: str, things: Vec<str>) -> Option<bool> {
+    if origin.is_empty() || things.is_empty() { return .None }
+    let allowed: u64 = 0
+    for t in things {
+        for k in known {
+            if k.origin != origin || k.thing != t { continue }
+            if !k.allow { return .Some(false) }
+            allowed += 1
+            break
+        }
+    }
+    if allowed == things.len() { .Some(true) } else { .None }
+}
+
+/// Remembers an answer in place of any earlier one.
+pub fn remember(mut known: Vec<Answer>, origin: str, thing: str, allow: bool) {
+    known.retain { k => k.origin != origin || k.thing != thing }
+    known.push(Answer { origin: origin.clone(), thing: thing.clone(), allow })
+}
+
+/// Screens are chosen afresh each time, so that answer is not kept.
+pub fn lasts(things: Vec<str>) -> bool {
+    for t in things { if t == SCREEN { return false } }
+    true
+}
+
+/// "use your camera and microphone", for the question and the list of answers.
+pub fn describe(things: Vec<str>) -> str {
+    let out = ""
+    for i in 0..things.len() {
+        if i > 0 { out.push(" and ") }
+        out.push(match things[i] {
+            "camera" => if i == 0 { "use your camera" } else { "camera" }
+            "microphone" => if i == 0 { "use your microphone" } else { "microphone" }
+            "location" => "know where you are"
+            "notifications" => "show notifications"
+            "clipboard" => "read what you have copied"
+            "pointer" => "take over your mouse pointer"
+            "screen" => "see your screen"
+            _ => "use ${things[i]}"
+        })
+    }
+    out
+}
+
+pub fn encode(a: Answer) -> str { "${a.origin} ${a.thing} ${if a.allow { "yes" } else { "no" }}" }
+
+/// Reads one saved answer. A damaged line is no answer at all.
+pub fn decode(line: str) -> Option<Answer> {
+    let parts = [p.clone() for p in line.split(" ")]
+    if parts.len() != 3 || parts[0] != origin(parts[0]) || parts[0].is_empty() || parts[1].is_empty() { return .None }
+    if parts[2] != "yes" && parts[2] != "no" { return .None }
+    .Some(Answer { origin: parts[0].clone(), thing: parts[1].clone(), allow: parts[2] == "yes" })
+}

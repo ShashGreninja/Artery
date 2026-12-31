@@ -31,7 +31,7 @@ test "matching prefers sites that start with the query" {
 }
 
 test "settings survive saving and loading" {
-    let s = Settings { theme: "Clot", engine: "DuckDuckGo", allowed: ["a.test", "b.test"], sleep_after: 5, shortcuts: [artery.address.Shortcut { word: "nix", name: "nixos.org", target: "https://nixos.org/s?q=%s&x=1" }], reader_width: 72, reader_size: 120 }
+    let s = Settings { theme: "Clot", engine: "DuckDuckGo", allowed: ["a.test", "b.test"], sleep_after: 5, shortcuts: [artery.address.Shortcut { word: "nix", name: "nixos.org", target: "https://nixos.org/s?q=%s&x=1" }], reader_width: 72, reader_size: 120, answers: [artery.permissions.Answer { origin: "https://a.test", thing: "camera", allow: true }] }
     assert decode_settings(encode_settings(s)) == s
     assert decode_settings("sleep\tsoon\n") == Settings.new()
     assert decode_settings("") == Settings.new()
@@ -53,4 +53,18 @@ test "download names cannot escape the folder" {
     assert safe_name("/etc/passwd") == "_etc_passwd"
     assert safe_name(".hidden") == "hidden"
     assert safe_name("...") == "download"
+}
+
+test "dates survive, and older lines without one still load" {
+    let dated = Page { url: "https://a.test/", title: "A", at: 1790000000 }
+    assert decode_pages(encode_page(dated)) == [dated]
+    assert decode_pages("https://a.test/\tA\n") == [page("https://a.test/", "A")]
+    assert decode_pages("https://a.test/\tA\tsoon\n") == [page("https://a.test/", "A")]
+}
+
+test "clearing a stretch of time keeps what came before" {
+    let h: Vec<Page> = [page("https://old.test/", "no date"), Page { url: "https://a.test/", title: "A", at: 100 }, Page { url: "https://b.test/", title: "B", at: 200 }]
+    assert [p.url.clone() for p in before(h, 150)] == ["https://old.test/", "https://a.test/"]
+    assert before(h, 0).is_empty()
+    assert without(h, "https://a.test/").len() == 2
 }

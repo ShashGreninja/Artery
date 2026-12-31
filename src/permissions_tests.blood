@@ -1,0 +1,39 @@
+namespace artery.permissions
+
+test "an origin is scheme, host and port" {
+    assert origin("https://Meet.Example.com/a/b?c") == "https://meet.example.com"
+    assert origin("http://a.test:8080") == "http://a.test:8080"
+    assert origin("https://bank.com@evil.test/") == "https://evil.test"
+    assert origin("https://a.test?x=//b.test") == "https://a.test"
+    assert origin("about:blank") == ""
+    assert origin("file:///etc/passwd") == ""
+}
+
+test "an answer counts only for the site and things it was given for" {
+    let known: Vec<Answer> = []
+    remember(mut known, "https://a.test", CAMERA, true)
+    assert answer(known, "https://a.test", ["camera"]) == .Some(true)
+    assert answer(known, "http://a.test", ["camera"]) == .None
+    assert answer(known, "https://b.test", ["camera"]) == .None
+    // Allowing the camera does not allow the microphone with it.
+    assert answer(known, "https://a.test", ["camera", "microphone"]) == .None
+    remember(mut known, "https://a.test", MICROPHONE, false)
+    assert answer(known, "https://a.test", ["camera", "microphone"]) == .Some(false)
+    remember(mut known, "https://a.test", MICROPHONE, true)
+    assert answer(known, "https://a.test", ["camera", "microphone"]) == .Some(true)
+    assert known.len() == 2
+    assert answer(known, "", ["camera"]) == .None
+}
+
+test "answers survive saving, and damaged ones are dropped" {
+    let a = Answer { origin: "https://a.test:81", thing: "camera", allow: false }
+    assert decode(encode(a)) == .Some(a)
+    assert decode("https://a.test camera") == .None
+    assert decode("https://a.test/x camera yes") == .None
+    assert decode("https://a.test camera maybe") == .None
+}
+
+test "questions read as sentences" {
+    assert describe(["camera", "microphone"]) == "use your camera and microphone"
+    assert describe(["location"]) == "know where you are"
+}

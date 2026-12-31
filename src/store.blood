@@ -3,7 +3,12 @@
 namespace artery.store
 
 @derive(Eq, Show)
-pub struct Page { pub url: str, pub title: str }
+pub struct Page {
+    pub url: str
+    pub title: str
+    /// When it was opened, in seconds since 1970; 0 when that is not known.
+    pub at: u64 = 0
+}
 
 /// Settings with a line each in `settings`.
 @derive(Eq, Show)
@@ -19,9 +24,11 @@ pub struct Settings {
     /// Letters on a line in the reader, and its text size in percent.
     pub reader_width: u64
     pub reader_size: u64
+    /// What websites may and may not use.
+    pub answers: Vec<artery.permissions.Answer>
 }
 
-pub fn Settings.new() -> Settings { Settings { theme: "Arterial", engine: "Google", allowed: [], sleep_after: 20, shortcuts: [], reader_width: 66, reader_size: 100 } }
+pub fn Settings.new() -> Settings { Settings { theme: "Arterial", engine: "Google", allowed: [], sleep_after: 20, shortcuts: [], reader_width: 66, reader_size: 100, answers: [] } }
 
 /// History keeps at most this many pages.
 pub const HISTORY_LIMIT: u64 = 5000
@@ -38,6 +45,7 @@ pub fn encode_page(p: Page) -> str {
     let line = clean(p.url)
     line.push("\t")
     line.push(clean(p.title))
+    if p.at != 0 { line.push("\t${p.at}") }
     line.push("\n")
     line
 }
@@ -54,7 +62,11 @@ pub fn decode_pages(text: str) -> Vec<Page> {
     for line in text.lines() {
         let tab = line.find("\t") ?? continue
         if tab == 0 { continue }
-        pages.push(Page { url: line[0..tab].clone(), title: line[tab + 1..line.len()].clone() })
+        // The time came later, so older lines have none.
+        let rest = line[tab + 1..line.len()].clone()
+        let cut = rest.find("\t") ?? rest.len()
+        let at = if cut < rest.len() { std.num.parse_u64(rest[cut + 1..rest.len()].clone()) ?? 0 } else { 0 }
+        pages.push(Page { url: line[0..tab].clone(), title: rest[0..cut].clone(), at })
     }
     pages
 }
@@ -70,6 +82,12 @@ pub fn newest_first(pages: Vec<Page>) -> Vec<Page> {
     }
     out
 }
+
+/// `pages` without any visit to `url`.
+pub fn without(pages: Vec<Page>, url: str) -> Vec<Page> { [p.clone() for p in pages if p.url != url] }
+
+/// `pages` without those opened since `since`. 0 leaves nothing, whatever its date.
+pub fn before(pages: Vec<Page>, since: u64) -> Vec<Page> { [p.clone() for p in pages if since != 0 && p.at < since] }
 
 /// Pages whose address or title contains every word of `query`, best first.
 /// Sites whose name starts with the query come before other matches.
@@ -94,6 +112,7 @@ pub fn matching(pages: Vec<Page>, query: str, limit: u64) -> Vec<Page> {
 pub fn encode_settings(s: Settings) -> str {
     let out = "theme\t${clean(s.theme)}\nsearch\t${clean(s.engine)}\nsleep\t${s.sleep_after}\nreader-width\t${s.reader_width}\nreader-size\t${s.reader_size}\n"
     for site in s.allowed { out.push("allow\t${clean(site)}\n") }
+    for a in s.answers { out.push("site\t${clean(artery.permissions.encode(a))}\n") }
     for x in s.shortcuts { out.push("shortcut\t${clean(x.word)} ${clean(x.target)}\n") }
     out
 }
@@ -107,6 +126,7 @@ pub fn decode_settings(text: str) -> Settings {
         if p.url == "reader-width" { s.reader_width = std.num.min(std.num.max(std.num.parse_u64(p.title) ?? 66, 42), 114) }
         if p.url == "reader-size" { s.reader_size = std.num.min(std.num.max(std.num.parse_u64(p.title) ?? 100, 30), 400) }
         if p.url == "shortcut" { if artery.address.read_shortcut(p.title) is .Some(x) { s.shortcuts.push(x) } }
+        if p.url == "site" { if artery.permissions.decode(p.title) is .Some(a) { s.answers.push(a) } }
         if p.url == "allow" { s.allowed.push(p.title.clone()) }
     }
     s
