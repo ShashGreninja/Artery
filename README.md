@@ -46,6 +46,14 @@ the answer. They are worked out on your computer; nothing is sent anywhere.
 
 **Peek:** Shift+click a link to look at it over the current page. Escape closes it, and Enter keeps it as a tab.
 
+**Press by name:** Ctrl+Space, then type what a button says. "done" highlights the button called Done, and Enter
+presses it. If several match, the arrow keys move between them by position and Tab goes through them in order.
+It finds links, tick boxes, text boxes and lists too, and icon buttons by the name they give screen readers. So a whole
+form can be filled in without the mouse. Before you type, the form's own button is already highlighted, but never one
+called something like Delete or Pay. If a button changes just before you press Enter, it is not pressed.
+
+**Every shortcut** is on one card: Ctrl+/.
+
 **Link labels:** Ctrl+J puts letters on everything you can click in the page. Type them to click it.
 Ctrl+Shift+J opens the link in a background tab instead.
 
@@ -55,6 +63,9 @@ Ctrl+Shift+J opens the link in a background tab instead.
 
 | Keys | |
 | --- | --- |
+| Ctrl+Space | Press something by name; Escape leaves |
+| ↳ Enter, Shift+Enter, Ctrl+Enter | Press, press and keep going, open a link in the background |
+| Ctrl+/ | All shortcuts |
 | Ctrl+J, Ctrl+Shift+J | Label links, to open here or in the background |
 | Ctrl+E | Reader |
 | Shift+click | Peek at a link |
@@ -111,7 +122,9 @@ where the words go: `shortcut<tab>nix https://search.nixos.org/packages?query=%s
   connections, with or without Artery's own settings. If it keeps happening, choose
   "Search with DuckDuckGo" in the palette.
 - The reader works from the HTML a page arrives with, so it finds nothing on pages that build their text with scripts.
-- Link labels do not reach inside frames.
+- Link labels do not reach inside embedded pages. Press by name reaches those that belong to the same site, but not
+  ones from other sites, such as most sign-in and payment boxes and embedded players.
+- Neither finds buttons that a site keeps in a "shadow root", as some newer sites do.
 - Video calls need WebRTC, which Fedora's WebKitGTK is built without. The camera and microphone themselves work.
 - No extensions, password manager, sync or picture-in-picture.
 - Sites using DRM, such as Netflix, are not expected to play.
@@ -132,12 +145,13 @@ where the words go: `shortcut<tab>nix https://search.nixos.org/packages?query=%s
 | `src/window.blood` | The window and its widgets |
 | `src/events.blood` | Callbacks from GTK and WebKit, turned into events |
 | `src/lists.blood`, `asking.blood` | History and the other lists; questions from sites |
+| `src/naming.blood` | Press by name, and the shortcut card |
 | `src/graphics.blood` | Picks the graphics driver and wakes a sleeping chip |
-| `src/page.blood` | The library WebKit loads beside each page, which finds links for Ctrl+J |
+| `src/page.blood` | The library WebKit loads beside each page, which finds links for Ctrl+J and names for Ctrl+Space |
 | `src/reader.blood` | Finds the article in a page and rebuilds it safely |
 | `src/runner.blood`, `track.blood` | The game: its rules, and drawing it |
 | `src/native.blood` | The GTK, GLib and WebKit functions Artery calls |
-| `src/address.blood`, `answers.blood`, `hints.blood`, `command.blood`, `theme.blood`, `blocker.blood`, `pages.blood`, `store.blood`, `permissions.blood` | Plain logic, tested without a window |
+| `src/address.blood`, `answers.blood`, `hints.blood`, `names.blood`, `command.blood`, `theme.blood`, `blocker.blood`, `pages.blood`, `store.blood`, `permissions.blood` | Plain logic, tested without a window |
 
 Callbacks only post events. The main loop takes them one at a time and hands each to the browser,
 so state changes in one place. The one exception is the game, whose keys and drawing act at once.
